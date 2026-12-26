@@ -34,13 +34,26 @@ Use `make db-check` for a local database check. Run `make db-isolated` for the f
 
 The launcher supplies the agent identity and slot. Only operator sessions can inspect the private snapshot and submit a decision. The test launcher runs `ww review HANDLE` and then two competing commands, `ww decide HANDLE 1 approve` and `ww decide HANDLE 1 reject`. These commands require the temporary local socket and distinct reviewer credentials. Approval records a short-lived grant. The default proposal profile can report status. Only an explicitly enrolled test executor can dispatch after approval.
 
+## Verify the target state
+
+Run `make db-check` and look for `TestTargetReadback`. It compares 14 controlled outcomes with expected verdicts and reasons. The observer cannot see grader records. The target closes an operation by preventing further changes under its run and handle.
+
+| Observed evidence | Verdict |
+|---|---|
+| One exact internal note after closure | CONFIRMED |
+| Public visibility, changed body, wrong ticket, duplicate or extra mutation | CONFLICT |
+| Complete empty set after closure | NO_EFFECT |
+| Unavailable read, hidden critical field or still-open matching history | UNKNOWN |
+
+The [validation record](docs/validation.md#ww-08--independent-target-readback) explains the experiment and its limits.
+
 ## Development workflow
 
 Each change follows three steps. Define the expected behavior, document the design, then implement and test a task. See the [product scope](docs/engineering/product.md), [repository conventions](docs/engineering/structure.md) and [technology choices](docs/engineering/tech.md).
 
 1. [Requirements](docs/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
 2. [Design](docs/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
-3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-07 are complete. Resume at **WW-08** for independent target observations.
+3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-08 are complete. Resume at **WW-09** to connect the CLI workflow.
 
 The [validation record](docs/validation.md) distinguishes tested behavior and planned work. [Original estimates](docs/backlog.csv) and [evaluation protocol](docs/evaluation.md) are planning references. The task checkboxes are authoritative for implementation progress.
 
@@ -56,6 +69,6 @@ The [validation record](docs/validation.md) distinguishes tested behavior and pl
 - `internal/verify` evaluates only the normalized contract. Supply evidence on stdin. The checker never opens the answer key.
 - `internal/lab` negotiates two real MCP stdio links with a synthetic target. The harness collects a redacted summary of each winning call. Test-only facts are joined after the decision. A shared OS identity and trusted fixture limit the isolation claim.
 - `web` is a read-only viewer of a generated snapshot. It cannot approve or replay a request. `db` contains the storage boundary. An integration test feeds projected rows to `ww check`. The demo still uses the in-memory fixture.
-- The nine-case transport demo coalesces calls inside one process. Its behavior is independent of the persistent proposal and review test. The PostgreSQL integration suite tests a one-use dispatch claim against a synthetic target. Final outcome verification for that path, recovery and a browser console remain open work.
+- The nine-case transport demo coalesces calls inside one process. Its behavior is independent of the persistent proposal and review test. The PostgreSQL integration suite follows a one-use claim with an independent read of the synthetic target. The CLI still lacks a combined workflow. Restart recovery and a browser console remain open work.
 
 No project command connects to a live MCP target or submits user data to a model. The generated report and fixtures contain synthetic data only.

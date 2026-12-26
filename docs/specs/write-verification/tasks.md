@@ -2,7 +2,7 @@
 
 The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. The interactive operator UI is pending.
 
-See the [validation record](../../validation.md). The next feature is WW-08. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). The next feature is WW-09. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -64,10 +64,11 @@ See the [validation record](../../validation.md). The next feature is WW-08. WW-
   - P0 · 6 h · Requires WW-03, WW-06
   - _Requirements: 5.3, 7.1, 7.2_
 
-- [ ] 8. WW-08 · Read back exact target changes
+- [x] 8. WW-08 · Read back exact target changes
   - Add the strong fixture window, restricted baseline and fresh observations. Implement four verdicts for the first slice.
   - Acceptance — No observed success string can confirm without matching final evidence. Public visibility fails the exact contract.
   - Test — Run exact, public, changed content, duplicate, unsealed empty and unavailable scenarios against the restricted view.
+  - Evidence — Both PostgreSQL guest clusters matched 14 verdict and reason pairs. Two lock-order checks covered concurrent sealing and writing. Stale run reads returned UNKNOWN.
   - P0 · 5 h · Requires WW-03, WW-07
   - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 5.1_
 

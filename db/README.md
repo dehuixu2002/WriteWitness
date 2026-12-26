@@ -1,11 +1,12 @@
-# WW-03 · PostgreSQL boundary
+# PostgreSQL boundary
 
 The journal and ticket databases have separate access rules. One active run limits which changes the observer can read. Switching the run must hide all previous rows. The fixture allows duplicate writes so the verifier can detect them.
 
 | Group role | Allowed surface | Required denial |
 |---|---|---|
 | ww_gateway | Read and insert identities in ww_journal | No connection to ww_ticket |
-| ww_fixture | Append changes in the active run | No reads of raw changes or inserts into a foreign run |
+| ww_fixture | Append changes and seal the active operation | No reads of raw changes or inserts into a foreign run |
+| ww_controller | Start a fresh operation with a generated run ID | No raw facts, journal connection or choice of an old run ID |
 | ww_observer | Read projected changes for the active operation | No mask changes, raw facts or writes |
 | ww_reviewer | Inspect assigned proposals and decide through a restricted function | No direct changes to proposals or decisions, no connection to ww_ticket |
 | ww_grader | Read synthetic facts | No mutations or journal connection |
@@ -25,9 +26,15 @@ The embedded suite uses PostgreSQL compiled to WebAssembly. It exercises roles t
 
 The native launcher looks in `.local/toolchain/pgsql/bin` and then PATH. It creates a short-lived private directory under /tmp, disables TCP, and requires a host that allows PostgreSQL shared memory. The container launcher uses an isolated Compose project and no published port. Both start with empty data. They remove their own temporary clusters on exit. Never point the initialization and smoke scripts at an existing database.
 
-Five NOLOGIN group roles have distinct privileges. For live checks the launcher provisions four service logins and two reviewer logins with independent credentials. Each connection must succeed for its own database. A failed connection to another database counts as an expected denial only when the server reports the database privilege error. No service needs the bootstrap identity. Role-switching tests exercise table and view controls inside transactions that roll back.
+Six NOLOGIN group roles have distinct privileges. For live checks the launcher provisions four service logins, one controller and two reviewer logins with independent credentials. Each connection must succeed for its own database. A failed connection to another database counts as an expected denial only when the server reports the database privilege error. No service needs the bootstrap identity. Role-switching tests exercise table and view controls inside transactions that roll back.
 
-The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. One immutable dispatch claim spends the grant and the task quota. Its transaction advances a per-run cursor and records the event. Target closure, recovery and production identities remain separate work. The MCP demo still uses the process fixture.
+The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. One immutable dispatch claim spends the grant and the task quota. Its transaction advances a per-run cursor and records the event. Restart recovery and production identities remain separate work. The MCP demo still uses the process fixture.
+
+## Readback and finality
+
+Both `db-smoke` and `db-isolated` run `TestTargetReadback` with distinct PostgreSQL logins. A controller calls `lab_api.start_window` and the read-only observer captures an open, empty version-7 baseline. The trusted fixture may append zero or more effects and call `lab_api.seal_window`. Updating the same row orders sealing and appending. A stale scope or late append fails with SQLSTATE 44000.
+
+The observer reads the header and changes in a single statement. The empty side of a left join is meaningful only when the matching header exists. Two rows already contradict this one-note contract, so the reader fetches at most two and checks the total count. It never filters by expected ticket or body. The controller can advance the active scope, in which case old readers lose access. This lab does not model a target with no authoritative seal.
 
 ## When the Docker socket is unavailable
 

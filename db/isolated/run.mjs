@@ -17,6 +17,7 @@ const guest = new V86({
 })
 let line = ""
 let claims = 0
+let readbacks = 0
 let passes = 0
 let reviews = 0
 let restarts = 0
@@ -27,12 +28,13 @@ guest.add_listener("serial0-output-byte", byte => {
     return
   }
   console.log(line)
+  if (line.startsWith("--- PASS: TestTargetReadback ")) readbacks++
   if (line.startsWith("PASS: 32 independent")) claims++
   if (line.startsWith("PASS: 4 SCRAM identities")) passes++
   if (line.startsWith("PASS: operator CLI, one winner")) reviews++
   if (line.trim() === '"restartChecked": true,') restarts++
   if (line === "WW_GUEST_FAIL") process.exit(1)
-  if (line === "WW_GUEST_OK") process.exit(claims === 2 && passes === 2 && reviews === 2 && restarts === 2 ? 0 : 1)
+  if (line === "WW_GUEST_OK") process.exit(readbacks === 2 && claims === 2 && passes === 2 && reviews === 2 && restarts === 2 ? 0 : 1)
   line = ""
 })
 setTimeout(() => {

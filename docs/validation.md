@@ -33,7 +33,7 @@ The projection and test facts use separate anonymous pipes. The process exits de
 
 ## WW-03 · Live logins verified in two fresh clusters
 
-Run `make db-test` to reproduce five automated checks, including operator authorization. PGlite 0.3.16 ran the database catalog grants and the journal and ticket permission suites. The fourth test created two independent stores, inserted an internal or public note through the fixture view, and sent the observer projection to the Go CLI.
+Run `make db-test` to reproduce six automated checks, including operator authorization. PGlite 0.3.16 ran the database catalog grants and the journal and ticket permission suites. The fourth test created two independent stores, inserted an internal or public note through the fixture view, and sent the observer projection to the Go CLI.
 
 | Observation from the database | Go result |
 |---|---|
@@ -69,8 +69,23 @@ A rollback left the grant available for a later explicit call. Suppressing the a
 
 The adapter uses a fixed version and a disposable ticket database. The test measures competing dispatch attempts. It does not establish exactly-once delivery or a final verified outcome for a real target.
 
+## WW-08 · Independent target readback
+
+`make db-isolated` ran the same 14 cases on two fresh PostgreSQL 17.12 clusters. Each matched the expected verdict and reason on the initial read and a repeat. An observer login captured the empty baseline before each operation. The fixture wrote through its own database login. Only the target could close its active window.
+
+| Verdict | Cases | Evidence |
+|---|---:|---|
+| CONFIRMED | 1 | Closed exact note |
+| CONFLICT | 6 | Public note, trailing space, duplicate, wrong ticket, collateral change, known empty body |
+| UNKNOWN | 6 | Open empty, open match, disconnected observer, two masked notes, missing body |
+| NO_EFFECT | 1 | Closed empty |
+
+Twelve cases included at least one successful INSERT. A control that confirms any such success would confirm six contradictions and five unresolved histories. The restricted reader confirmed only the exact case. These deliberately chosen examples measure contract behavior, not a production error rate.
+
+Two independent sessions exercised both row-lock orders. An append in progress blocked the seal. A seal in progress blocked a writer, whose retry after closure failed with SQLSTATE 44000. Switching runs with the same operation handle made the old read unavailable. In the dispatch suite, independent evidence confirmed a committed note despite a lost target reply. A lost database acknowledgement without a send or seal stayed UNKNOWN. The integration assertions do not yet persist verdicts back to the journal.
+
 ## Reproduction
 
-- `make validate db-config` passed, including Go module verification, vet, the race detector, five embedded SQL checks, TypeScript and the offline reader.
+- `make validate db-config` passed, including Go module verification, vet, the race detector, six embedded SQL checks, TypeScript and the offline reader.
 - `make db-isolated` passed both live cluster runs with the current Go binaries.
 - `go test -count=6 ./internal/proposal ./internal/lab ./internal/policy` passed on the host.

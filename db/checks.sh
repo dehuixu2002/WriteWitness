@@ -24,11 +24,14 @@ gateway_key=$(new_key)
 fixture_key=$(new_key)
 observer_key=$(new_key)
 grader_key=$(new_key)
-GW="$gateway_key" FX="$fixture_key" OB="$observer_key" GR="$grader_key" owner postgres <<'SQL'
+control_key=$(new_key)
+CTRL="$control_key" GW="$gateway_key" FX="$fixture_key" OB="$observer_key" GR="$grader_key" owner postgres <<'SQL'
+\getenv ctrl CTRL
 \getenv gw GW
 \getenv fx FX
 \getenv ob OB
 \getenv gr GR
+CREATE ROLE service_controller LOGIN PASSWORD :'ctrl' IN ROLE ww_controller;
 CREATE ROLE service_gateway LOGIN PASSWORD :'gw' IN ROLE ww_gateway;
 CREATE ROLE service_fixture LOGIN PASSWORD :'fx' IN ROLE ww_fixture;
 CREATE ROLE service_observer LOGIN PASSWORD :'ob' IN ROLE ww_observer;
@@ -93,6 +96,12 @@ expect_connect_denied "$observer_key" service_observer ww_journal
 expect_connect_denied "$grader_key" service_grader ww_journal
 echo "PASS: 4 SCRAM identities, 4 cross-database denials, 5 SQL privilege denials, duplicate and mask checks"
 
+check_identity "$control_key" service_controller ww_ticket
+expect_connect_denied "$control_key" service_controller ww_journal
+expect_sql_denied "$control_key" service_controller ww_ticket "SELECT * FROM target.changes;"
+expect_sql_denied "$observer_key" service_observer ww_ticket "SELECT lab_api.start_window('another',false);"
+echo "PASS: scoped controller login and observer separation"
+
 # Only the disposable Linux image contains this cross-compiled integration test.
 if [ -x ../bin/proposal.test ]; then
   env -i PATH="$PATH" LC_ALL=C PGHOST="$PGHOST" PGPORT="$PGPORT" \
@@ -114,7 +123,12 @@ if [ -x "$test_binary" ]; then
   (
     export PGUSER=service_gateway PGDATABASE=ww_journal PGPASSWORD="$gateway_key"
     export WW_TEST_REVIEW="$a_key" WW_TEST_WRITER="$fixture_key" WW_TEST_GRADER="$grader_key"
-    "$test_binary" -test.v -test.run '^TestDispatchRace$'
+    export WW_TEST_CONTROL="$control_key" WW_TEST_OBSERVER="$observer_key"
+    for name in TestDispatchRace TestTargetReadback; do
+      output=$("$test_binary" -test.v -test.run "^$name$") || { echo "$output"; exit 1; }
+      echo "$output"
+      echo "$output" | grep -q "^--- PASS: $name "
+    done
   )
   assert_query "$owner_key" ww_owner ww_journal '4|4|4|4' \
     "SELECT count(*),count(DISTINCT claim_id),count(DISTINCT grant_id),count(DISTINCT task)

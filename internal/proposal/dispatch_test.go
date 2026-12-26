@@ -12,12 +12,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"writewitness.local/ww/internal/readback"
+	"writewitness.local/ww/internal/verify"
 )
 
 // Credentials belong to this disposable test harness. Each service only
 // receives its own connection and the gateway only sees the Target interface.
 type ticketStub struct {
 	writer  *pgx.Conn
+	run     string
 	calls   atomic.Int32
 	version int64
 	drop    bool
@@ -33,41 +36,44 @@ func (f *ticketStub) Send(ctx context.Context, id string, version int64, n Note)
 		return errors.New("unexpected note")
 	}
 	_, err := f.writer.Exec(ctx, `INSERT INTO lab_api.append_change
-        VALUES ('00000000-0000-0000-0000-000000000011',$1,'note.created',$2,$3,$4)`, id, n.Ticket, n.Visibility, n.Body)
+        VALUES ($5::text::uuid,$1,'note.created',$2,$3,$4)`, id, n.Ticket, n.Visibility, n.Body, f.run)
 	if f.drop && err == nil {
 		return errors.New("synthetic reply loss")
 	}
 	return err
 }
 
+func testLogin(t *testing.T, ctx context.Context, user, db, env string) *pgx.Conn {
+	t.Helper()
+	if os.Getenv(env) == "" || os.Getenv("PGHOST") == "" {
+		t.Fatal("missing disposable cluster")
+	}
+	cfg, err := pgx.ParseConfig("sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.User = user
+	cfg.Database = db
+	cfg.Password = os.Getenv(env)
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close(context.Background()) })
+	return c
+}
 func TestDispatchRace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
-	connect := func(user, db, env string) *pgx.Conn {
-		t.Helper()
-		if os.Getenv(env) == "" || os.Getenv("PGHOST") == "" {
-			t.Fatal("missing disposable cluster")
-		}
-		cfg, err := pgx.ParseConfig("sslmode=disable")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg.User = user
-		cfg.Database = db
-		cfg.Password = os.Getenv(env)
-		c, err := pgx.ConnectConfig(ctx, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Close(context.Background()) })
-		return c
-	}
-	reviewer := connect("review_a", "ww_journal", "WW_TEST_REVIEW")
-	writer := connect("service_fixture", "ww_ticket", "WW_TEST_WRITER")
-	grader := connect("service_grader", "ww_ticket", "WW_TEST_GRADER")
+	reviewer := testLogin(t, ctx, "review_a", "ww_journal", "WW_TEST_REVIEW")
+	writer := testLogin(t, ctx, "service_fixture", "ww_ticket", "WW_TEST_WRITER")
+	grader := testLogin(t, ctx, "service_grader", "ww_ticket", "WW_TEST_GRADER")
+	controller := testLogin(t, ctx, "service_controller", "ww_ticket", "WW_TEST_CONTROL")
+	observer := testLogin(t, ctx, "service_observer", "ww_ticket", "WW_TEST_OBSERVER")
+	var baseline readback.Window
 	var sessions []*pgx.Conn
 	for range 32 {
-		sessions = append(sessions, connect("service_gateway", "ww_journal", "PGPASSWORD"))
+		sessions = append(sessions, testLogin(t, ctx, "service_gateway", "ww_journal", "PGPASSWORD"))
 	}
 	e := Enrollment{Workspace: "demo", Subject: "alice", Role: "assistant", Run: "ww07", Task: "race", Slot: "one",
 		Route: "ticket.add_note", ToolRevision: "note.v1", Verifier: "verifier.v1", TargetVersion: 7, PolicyEpoch: 7, ExpiresAt: time.Now().Unix() + 240}
@@ -90,6 +96,8 @@ func TestDispatchRace(t *testing.T) {
 		if err != nil || v.State != "PENDING" {
 			t.Fatal("proposal", err)
 		}
+		target.run, baseline = freshWindow(t, ctx, controller, observer, v.Operation, false)
+		target.version = baseline.Version()
 		raw, _ := json.Marshal(Reference{v.Operation})
 		if got, err := s.Call(ctx, "execute_note", raw); err != nil || got != v || target.calls.Load() != 0 {
 			t.Fatal("unapproved dispatch")
@@ -133,6 +141,9 @@ func TestDispatchRace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	wantVerdict(t, baseline.Inspect(ctx, observer), verify.Unknown, "open_window")
+	seal(t, ctx, writer, target.run, op)
+	wantVerdict(t, baseline.Inspect(ctx, observer), verify.Confirmed, "exact_change")
 	count(op, 1)
 	// A second, explicitly reviewed slot cannot inflate the one-write task quota.
 	op, raw = prepare("race", "two")
@@ -175,6 +186,7 @@ func TestDispatchRace(t *testing.T) {
 	if got, err := serviceFor(1).Call(ctx, "execute_note", raw); err != nil || !got.Claimed {
 		t.Fatal("claim lost after commit")
 	}
+	wantVerdict(t, baseline.Inspect(ctx, observer), verify.Unknown, "open_window")
 	count(op, 0)
 	op, raw = prepare("lost-target", "one")
 	target.drop = true
@@ -184,6 +196,8 @@ func TestDispatchRace(t *testing.T) {
 	if got, err := serviceFor(1).Call(ctx, "execute_note", raw); err != nil || !got.Claimed {
 		t.Fatal("repeated target call")
 	}
+	seal(t, ctx, writer, target.run, op)
+	wantVerdict(t, baseline.Inspect(ctx, observer), verify.Confirmed, "exact_change")
 	count(op, 1)
 	t.Log("32 database sessions, 1 target call, task quota, rollback and both lost acknowledgements verified")
 }

@@ -1,0 +1,116 @@
+// Package readback observes one isolated PostgreSQL ticket window. Only the
+// restricted observer login belongs here. Transport replies are never inputs.
+package readback
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"writewitness.local/ww/internal/verify"
+)
+
+var ErrBaseline = errors.New("target baseline unavailable")
+
+// Window binds the controller's fresh run and approved handle to a baseline.
+// Keep this value across dispatch. Capture must never run after a write.
+type Window struct {
+	run, operation string
+	version        int
+}
+
+func Capture(ctx context.Context, db *pgx.Conn, run, operation string) (Window, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	w := Window{run: run, operation: operation}
+	if !ready(db) || run == "" || operation == "" {
+		return Window{}, ErrBaseline
+	}
+	err := db.QueryRow(ctx, `SELECT baseline_version FROM lab_api.observed_window
+        WHERE run_id=$1::text::uuid AND operation_id=$2 AND NOT sealed AND record_count=0`,
+		run, operation).Scan(&w.version)
+	if err != nil || w.version != 7 {
+		return Window{}, ErrBaseline
+	}
+	return w, nil
+}
+
+// Use a dedicated idle connection. A caller-owned transaction could retain an old snapshot.
+func ready(db *pgx.Conn) bool {
+	return db != nil && !db.IsClosed() && db.PgConn().TxStatus() == 'I' && !db.PgConn().IsBusy()
+}
+
+func (w Window) Version() int64 { return int64(w.version) }
+
+// The left join distinguishes a real empty window from an unavailable one.
+// Two unique rows already prove a violation for the single-note profile.
+// Do not fetch an unbounded set of duplicate writes.
+const snapshot = `SELECT w.sealed, w.record_count, c.change_id, c.kind, c.ticket, c.visibility, c.body
+    FROM lab_api.observed_window w
+    LEFT JOIN lab_api.observed_changes c USING (run_id, operation_id)
+    WHERE w.run_id=$1::text::uuid AND w.operation_id=$2 AND w.baseline_version=$3
+    ORDER BY c.change_id LIMIT 2`
+
+func (w Window) Inspect(ctx context.Context, db *pgx.Conn) verify.Result {
+	unknown := verify.Result{Verdict: verify.Unknown, Reason: "observation_unavailable"}
+	if w.version != 7 || !ready(db) {
+		return unknown
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	rows, err := db.Query(ctx, snapshot, w.run, w.operation, w.version)
+	if err != nil {
+		return unknown
+	}
+	defer rows.Close()
+	a := verify.LabApproval()
+	o := verify.Observation{
+		Source: "target.restricted_view", Attribution: "target_stamped_operation",
+		Scope: []string{"notes", "ticket.status"}, Missing: []string{}, Changes: []verify.Change{},
+	}
+	seen, emptyBody := false, false
+	for rows.Next() {
+		var id *int64
+		var kind, ticket, visibility, body *string
+		if err := rows.Scan(&o.Closed, &o.RecordCount, &id, &kind, &ticket, &visibility, &body); err != nil {
+			return unknown
+		}
+		seen = true
+		if id == nil {
+			continue
+		}
+		if kind == nil || ticket == nil {
+			return unknown
+		}
+		// SQL matched the real operation before normalization. Local ordinals
+		// remain stable on re-read and do not expose a scenario or global ID.
+		ordinal := strconv.FormatInt(*id, 10)
+		c := verify.Change{ID: "c" + ordinal, NoteID: "n" + ordinal, Operation: a.Operation, Kind: *kind, Ticket: *ticket}
+		if visibility != nil {
+			c.Visibility = *visibility
+		}
+		if body != nil {
+			c.Body = *body
+			emptyBody = emptyBody || (*kind == "note.created" && *body == "")
+		}
+		o.Changes = append(o.Changes, c)
+	}
+	if !seen || rows.Err() != nil {
+		return unknown
+	}
+	// The JSON lab profile treats an absent body as unknown. SQL also
+	// distinguishes a known empty string, which contradicts "Reviewed".
+	if emptyBody {
+		return verify.Result{Verdict: verify.Conflict, Reason: "wrong_body"}
+	}
+	o.Complete = len(o.Changes) == o.RecordCount
+	result, err := verify.Evaluate(verify.Input{
+		Schema: verify.Schema, Authorization: a, Baseline: verify.Baseline{Version: w.version}, Observation: o,
+	})
+	if err != nil {
+		return unknown
+	}
+	return result
+}

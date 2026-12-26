@@ -78,6 +78,12 @@ The CLI uses its own PostgreSQL login. A short-lived reviewer assignment binds t
 
 The trusted controller binds one target adapter to the proposal service. Only that adapter can send a frozen note. The grant, task quota and projection are represented by one immutable claim, unique by grant, handle and workspace/run/task. A per-run cursor and event are written in the same transaction. An acknowledged commit is the only route to the adapter. No send capability is reconstructed from a status read. Losing the commit reply or a target reply leaves recovery read-only.
 
+## WW-08 · Independent target readback
+
+The controller starts a fresh synthetic version-7 window for one operation. Only the fixture may append or seal. Both operations update the same scope row, so closing waits for pending writers and a late append cannot cross a committed seal. Switching the active run invalidates an old observation capability. The observer can read only the restricted header and projected rows. The grader stays outside this path.
+
+Capture the open, empty baseline before dispatch. Inspect from a separate observer connection with a new statement snapshot that joins the header to changes across the full scope, including wrong tickets and collateral mutations. Fetch at most two changes because a second is already a contradiction. Bind run and operation before mapping the actual handle to the fixed verifier profile. Local change IDs are stable within the run. Missing access or a scope mismatch gives UNKNOWN. A receipt cannot set the seal. This synthetic barrier is an explicit target capability.
+
 ## Future persistent path
 
 ```mermaid
