@@ -2,7 +2,7 @@
 
 The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. The interactive operator UI is pending.
 
-See the [validation record](../../../docs/validation.md). The next feature is WW-07. WW-03 has one open infrastructure check. The real PostgreSQL boundary was used to test WW-04 through WW-06 independently of Docker.
+See the [validation record](../../../docs/validation.md). The next feature is WW-07. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -20,9 +20,9 @@ See the [validation record](../../../docs/validation.md). The next feature is WW
   - P0 · 5 h · Requires WW-01
   - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 4.2, 10.1_
 
-- [ ] 3. WW-03 · Build the local database and fixture boundary
+- [x] 3. WW-03 · Build the local database and fixture boundary
   - Create the Compose database, role migrations and an isolated run namespace. Put fault selection only in the harness.
-  - Progress — Two fresh PostgreSQL 17.12 clusters passed login, denial, mask and duplicate checks via `make db-isolated`. `make db-config` passed. Keep open for two fresh Docker Compose volumes. Both runs are wired into CI.
+  - Evidence — Two fresh PostgreSQL 17.12 clusters passed login, denial, mask and duplicate checks via `make db-isolated`. Both fresh Compose volumes passed in [GitHub Actions](https://github.com/dehuixu2002/WriteWitness/actions/runs/52020996736).
   - Acceptance — The fixture accepts duplicates. Observer can query only the scoped view. Gateway has no oracle access.
   - Test — Attempt forbidden writes and reads with each lab role and assert expected denials. Recreate a clean volume.
   - P0 · 5 h · Requires WW-01

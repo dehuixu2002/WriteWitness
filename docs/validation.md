@@ -1,6 +1,6 @@
 # Starter validation · 2026-12-26
 
-The following checks were run locally on Apple Silicon macOS with Go 1.27.5, MCP Go SDK v1.9.1 and Node 25.2.1. The GitHub workflow targets Linux and Node 24. It has not been run on a hosted runner.
+The following checks were run locally on Apple Silicon macOS with Go 1.27.5, MCP Go SDK v1.9.1 and Node 25.2.1. The GitHub workflow targets Linux and Node 24. The [first hosted run](https://github.com/dehuixu2002/WriteWitness/actions/runs/52020996736) passed on commit `534294c`.
 
 ## WW-01 · Verifier contract
 
@@ -47,7 +47,7 @@ Run `make db-test` to reproduce five automated checks, including operator author
 
 The project runs PostgreSQL 17.12 inside an isolated Alpine Linux guest using `make db-isolated`. Two independent data directories were initialized, tested and removed. Each had four service logins that authenticated via SCRAM. Four cross-database attempts failed with database privilege errors. Five service SQL probes received SQLSTATE 42501. Duplicate notes remained distinct and masked fields were hidden. Both reviewers also authenticated independently. The gateway could neither call the decision function nor read grant records.
 
-Host macOS denied shared memory creation at initdb. The managed environment blocked Docker socket access and disallowed elevation. No host permissions were changed. Compose configuration validation passed. Two real Compose volume checks are still outstanding and are configured in CI.
+Host macOS denied shared memory creation at initdb. The managed environment blocked Docker socket access and disallowed elevation. No host permissions were changed. Compose configuration validation passed. GitHub Actions completed two independent Compose smoke runs using different project names and fresh volumes on the hosted Linux runner. Both steps passed. The hosted result does not change local Docker access.
 
 ## WW-04 · Proposal binding
 

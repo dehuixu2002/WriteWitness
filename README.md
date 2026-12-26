@@ -1,5 +1,7 @@
 # WriteWitness
 
+[![Verify](https://github.com/dehuixu2002/WriteWitness/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dehuixu2002/WriteWitness/actions/workflows/ci.yml)
+
 **Did the tool write exactly what the user approved?** WriteWitness is a local regression lab for that question. It uses a scripted MCP client, a Go gateway, a synthetic ticket service, and a React report. No provider key, real ticket or paid model is involved.
 
 The approved action adds one internal note to ticket T-42. One experiment returns a successful tool response after creating a public note. The verifier returns **CONFLICT**. Hide visibility in both worlds and it must return **UNKNOWN** in both. When the target closes an empty change set, the verifier can instead return **NO_EFFECT**.
