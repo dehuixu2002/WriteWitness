@@ -45,7 +45,54 @@ BEGIN
         RAISE EXCEPTION 'wrong grant count, actor or expiry';
     END IF;
 END $$;
+-- Roll the claim, projection, consumed grant, and cursor back together.
+SAVEPOINT before_claim;
+SET LOCAL ROLE ww_gateway;
+DO $$
+DECLARE
+    approved uuid := '00000000-0000-4000-8000-000000000001';
+    rejected uuid := '00000000-0000-4000-8000-000000000002';
+    scope bytea;
+BEGIN
+    SELECT binding INTO scope FROM journal.proposals WHERE handle=approved;
+    IF journal.claim_dispatch(approved,'invalid'::bytea) IS NOT NULL OR
+       journal.claim_dispatch(rejected,(SELECT binding FROM journal.proposals WHERE handle=rejected)) IS NOT NULL THEN
+        RAISE EXCEPTION 'cross-scope or denied claim';
+    END IF;
+    IF journal.claim_dispatch(approved,scope) IS NULL THEN RAISE EXCEPTION 'no winner'; END IF;
+    IF journal.claim_dispatch(approved,scope) IS NOT NULL THEN RAISE EXCEPTION 'repeat winner'; END IF;
+    IF (SELECT state FROM journal.proposal_status WHERE handle=approved)<>'DISPATCHING' THEN
+        RAISE EXCEPTION 'claim projection missing';
+    END IF;
+    BEGIN
+        DELETE FROM journal.dispatch_claims;
+        RAISE EXCEPTION 'gateway can restore a spent grant';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM journal.events)<>1 OR (SELECT last_seq FROM journal.streams)<>1 THEN
+        RAISE EXCEPTION 'non-atomic claim event';
+    END IF;
+END $$;
+ROLLBACK TO before_claim;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM journal.events) OR EXISTS (SELECT FROM journal.streams) OR
+       EXISTS (SELECT FROM journal.dispatch_claims) OR EXISTS (SELECT FROM journal.task_locks) THEN
+        RAISE EXCEPTION 'rollback retained claim data';
+    END IF;
+END $$;
 UPDATE journal.policy_head SET epoch=8;
+SET LOCAL ROLE ww_gateway;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM journal.proposals WHERE journal.claim_dispatch(handle,binding) IS NOT NULL)
+        THEN RAISE EXCEPTION 'retired policy issued a claim'; END IF;
+END $$;
+RESET ROLE;
 SET LOCAL ROLE ww_reviewer;
 DO $$
 BEGIN

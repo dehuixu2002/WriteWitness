@@ -5,7 +5,16 @@ cd "$(dirname "$0")/.."
 project="ww-smoke-$(openssl rand -hex 10)"
 export WW_DB_PASSWORD="$(openssl rand -hex 24)"
 compose() { docker compose --project-name "$project" --env-file /dev/null -f compose.yaml "$@"; }
-cleanup() { compose down -v; }
+cleanup() { rm -f ".local/$project.test"; compose down -v; }
 trap cleanup EXIT
 compose up -d --wait --wait-timeout 100
-compose exec -T postgres sh -ec 'cd /ww && PGHOST=127.0.0.1 PGPORT=5432 sh checks.sh'
+arch=$(compose exec -T postgres uname -m)
+case "$arch" in
+  x86_64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) echo "Unsupported PostgreSQL container architecture" >&2; exit 1 ;;
+esac
+mkdir -p .local
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -tags dbintegration -o ".local/$project.test" ./internal/proposal
+compose cp ".local/$project.test" postgres:/tmp/ww-dispatch.test
+compose exec -T -e WW_DISPATCH_TEST=/tmp/ww-dispatch.test postgres sh -ec 'cd /ww && PGHOST=127.0.0.1 PGPORT=5432 sh checks.sh'

@@ -34,7 +34,10 @@ for (const name of ["journal", "ticket"]) {
   test(name + " permissions and isolation", async () => {
     await withFreshDatabase(async db => {
       await db.exec(await sql("sql/" + name))
-      if (name === "journal") await db.exec(await sql("sql/review"))
+      if (name === "journal") {
+        await db.exec(await sql("sql/review"))
+        await db.exec(await sql("sql/dispatch"))
+      }
       await db.exec(await sql("test-" + name))
     })
   })
@@ -112,6 +115,7 @@ test("operator review enforces versions, expiry, exact intent, grant count and a
   await withFreshDatabase(async db => {
     await db.exec(await sql("sql/journal"))
     await db.exec(await sql("sql/review"))
+    await db.exec(await sql("sql/dispatch"))
     await db.exec(await sql("test-review"))
   })
 })

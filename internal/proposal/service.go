@@ -70,6 +70,7 @@ type Store interface {
 	lookup(context.Context, binding, string) (string, error)
 }
 type Service struct {
+	target Target
 	policy *policy.Policy
 	actor  Enrollment
 	store  Store
@@ -135,7 +136,6 @@ func (s *Service) Call(ctx context.Context, tool string, raw []byte) (Status, er
 			return Status{}, ErrInvalid
 		}
 		handle = ref.Operation
-
 	default:
 		return Status{}, ErrInvalid
 	}
@@ -157,9 +157,15 @@ func (s *Service) Call(ctx context.Context, tool string, raw []byte) (Status, er
 	if !handlePattern.MatchString(handle) {
 		return Status{}, ErrStore
 	}
-	next := map[string]string{"PENDING": "await_review", "APPROVED": "await_dispatch", "DENIED": "stop", "STALE": "request_new_review", "EXPIRED": "stop"}[state]
+	if tool == "execute_note" && state == "APPROVED" && s.target != nil {
+		state, err = s.dispatch(ctx, handle)
+		if err != nil {
+			return Status{}, err
+		}
+	}
+	next := map[string]string{"PENDING": "await_review", "APPROVED": "await_dispatch", "DISPATCHING": "observe_only", "DENIED": "stop", "STALE": "request_new_review", "EXPIRED": "stop"}[state]
 	if next == "" {
 		return Status{}, ErrStore
 	}
-	return Status{Operation: handle, State: state, Next: next}, nil
+	return Status{Operation: handle, State: state, Next: next, Claimed: state == "DISPATCHING"}, nil
 }

@@ -103,3 +103,26 @@ if [ -x ../bin/proposal.test ]; then
 fi
 
 . ./review-checks.sh
+
+# Only the test harness receives temporary credentials for the independent peers.
+test_binary=${WW_DISPATCH_TEST:-../bin/proposal.test}
+if [ -n "${WW_DISPATCH_TEST:-}" ] && [ ! -x "$test_binary" ]; then
+  echo "Missing dispatch integration test" >&2
+  exit 1
+fi
+if [ -x "$test_binary" ]; then
+  (
+    export PGUSER=service_gateway PGDATABASE=ww_journal PGPASSWORD="$gateway_key"
+    export WW_TEST_REVIEW="$a_key" WW_TEST_WRITER="$fixture_key" WW_TEST_GRADER="$grader_key"
+    "$test_binary" -test.v -test.run '^TestDispatchRace$'
+  )
+  assert_query "$owner_key" ww_owner ww_journal '4|4|4|4' \
+    "SELECT count(*),count(DISTINCT claim_id),count(DISTINCT grant_id),count(DISTINCT task)
+     FROM journal.dispatch_claims WHERE run_id='ww07';"
+  assert_query "$owner_key" ww_owner ww_journal '4|1|4|4' \
+    "SELECT count(*),min(seq),max(seq),count(DISTINCT handle)
+     FROM journal.events WHERE run_id='ww07' AND kind='dispatch.claimed';"
+  assert_query "$owner_key" ww_owner ww_journal 4 \
+    "SELECT last_seq FROM journal.streams WHERE run_id='ww07';"
+  echo "PASS: 32 independent claimants, one dispatch, four atomic claim events"
+fi

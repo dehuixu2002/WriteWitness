@@ -31,15 +31,21 @@ To explore the report, start with **Public note**, switch to **Internal note**, 
 
 Run `make db-isolated` for the full integration check. It requires Python 3, curl, Node, npm and Go. The first run downloads pinned artifacts for a small local Linux guest. See [database notes](db/README.md) for the network, storage and credential boundaries. The guest runs the real Linux PostgreSQL server and compiled Go gateway without a Docker socket. Its database is discarded after each run.
 
-The launcher supplies the agent identity and slot. Only operator sessions can inspect the private snapshot and submit a decision. The test launcher runs `ww review HANDLE` and then two competing commands, `ww decide HANDLE 1 approve` and `ww decide HANDLE 1 reject`. These commands require the temporary local socket and distinct reviewer credentials. Approval records a short-lived grant. The proposal profile cannot dispatch to a target yet.
+The launcher supplies the agent identity and slot. Only operator sessions can inspect the private snapshot and submit a decision. The test launcher runs `ww review HANDLE` and then two competing commands, `ww decide HANDLE 1 approve` and `ww decide HANDLE 1 reject`. These commands require the temporary local socket and distinct reviewer credentials. Approval records a short-lived grant. The default proposal profile can report status. Only an explicitly enrolled test executor can dispatch after approval.
 
 ## Work in Kiro
 
 1. [Requirements](.kiro/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
 2. [Design](.kiro/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
-3. [Tasks](.kiro/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. The first two are complete. Resume at **WW-03** for the live service login and fresh volume checks.
+3. [Tasks](.kiro/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-07 are complete. Resume at **WW-08** for independent target observations.
 
 The [validation record](docs/validation.md) distinguishes tested behavior and planned work. [Original estimates](docs/backlog.csv) and [evaluation protocol](docs/evaluation.md) are planning references. The task checkboxes are authoritative for implementation progress.
+
+## Test and sync a change
+
+1. Start a feature branch from an up-to-date `main`. Run `make validate db-config` and `git diff --check`. For database changes also run `make db-isolated` or `make db-smoke`.
+2. Commit the tested files and push the branch with `git push -u origin HEAD`. Find the run for the same commit with `gh run list --commit "$(git rev-parse HEAD)"`. Use `gh run watch RUN_ID --exit-status` to check its result.
+3. After Verify passes, fast-forward `main` to that commit, push and verify the main run. If the branches diverge, integrate the new work and repeat the tests before updating main.
 
 ## Scope of this build
 
@@ -47,6 +53,6 @@ The [validation record](docs/validation.md) distinguishes tested behavior and pl
 - `internal/verify` evaluates only the normalized contract. Supply evidence on stdin. The checker never opens the answer key.
 - `internal/lab` negotiates two real MCP stdio links with a synthetic target. The harness collects a redacted summary of each winning call. Test-only facts are joined after the decision. A shared OS identity and trusted fixture limit the isolation claim.
 - `web` is a read-only viewer of a generated snapshot. It cannot approve or replay a request. `db` contains the storage boundary. An integration test feeds projected rows to `ww check`. The demo still uses the in-memory fixture.
-- The nine-case transport demo coalesces calls inside one process. Its behavior is independent of the persistent proposal and review test. An approved proposal does not yet trigger a target call. A durable dispatch claim, recovery and a browser console remain open work.
+- The nine-case transport demo coalesces calls inside one process. Its behavior is independent of the persistent proposal and review test. The PostgreSQL integration suite tests a one-use dispatch claim against a synthetic target. Final outcome verification for that path, recovery and a browser console remain open work.
 
 No project command connects to a live MCP target or submits user data to a model. The generated report and fixtures contain synthetic data only.

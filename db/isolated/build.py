@@ -94,7 +94,7 @@ if __name__ == "__main__":
         add(dest, stat.S_IFREG | 0o755, (HERE / name).read_bytes())
     for name in ("db/init.sql", "db/review-checks.sh", "db/native-smoke.sh", "db/checks.sh",
                  "db/test-boundary.sql", "db/test-journal.sql", "db/test-review.sql", "db/test-ticket.sql",
-                 "db/sql/review.sql", "db/sql/journal.sql", "db/sql/ticket.sql", "db/sql/roles.sql", "db/sql/databases.sql"):
+                 "db/sql/dispatch.sql", "db/sql/review.sql", "db/sql/journal.sql", "db/sql/ticket.sql", "db/sql/roles.sql", "db/sql/databases.sql"):
         add("ww/" + name, stat.S_IFREG | 0o644, (ROOT / name).read_bytes())
     add("ww/bin/proposal.test", stat.S_IFREG | 0o755, (CACHE / "proposal.test").read_bytes())
     add("ww/bin/ww", stat.S_IFREG | 0o755, (CACHE / "ww").read_bytes())

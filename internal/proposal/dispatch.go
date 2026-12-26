@@ -1,0 +1,105 @@
+package proposal
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"writewitness.local/ww/internal/strictjson"
+)
+
+var (
+	ErrPreflight = errors.New("preflight_failed")
+	ErrUncertain = errors.New("outcome_unknown_observe_only")
+	ErrNoClaim   = errors.New("claim_unavailable")
+)
+
+// Target is installed by the launcher. Send must enforce the expected version
+// at the target and issue one request with transport retries disabled.
+type Target interface {
+	Version(context.Context, string) (int64, error)
+	Send(context.Context, string, int64, Note) error
+}
+
+// EnrollExecutor is the write-capable path. Enroll alone remains read-only for execution.
+func EnrollExecutor(e Enrollment, db *pgx.Conn, target Target) (*Service, error) {
+	if db == nil || target == nil {
+		return nil, ErrEnrollment
+	}
+	svc, err := Enroll(e, NewPostgres(db))
+	if err != nil {
+		return nil, err
+	}
+	svc.target = target
+	return svc, nil
+}
+
+type commitFunc func(context.Context, pgx.Tx) error
+
+func (p *postgres) claim(ctx context.Context, b binding, op string) (Note, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	tx, err := p.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return Note{}, ErrStore
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT journal.claim_dispatch($1::text::uuid,$2)`, op, []byte(b.identity)).Scan(&raw); err != nil {
+		return Note{}, ErrStore
+	}
+	if raw == nil {
+		return Note{}, ErrNoClaim
+	}
+	n, err := strictjson.Decode[Note](bytes.NewReader(raw))
+	if err != nil || n != (Note{"T-42", "internal", "Reviewed"}) {
+		return Note{}, ErrDenied
+	}
+	// A write may have committed even when the client received an error.
+	// Only return the private payload after a positive acknowledgement.
+	if err := p.commit(ctx, tx); err != nil {
+		return Note{}, ErrUncertain
+	}
+	return n, nil
+}
+
+func (s *Service) dispatch(ctx context.Context, handle string) (string, error) {
+	version, err := s.target.Version(ctx, "T-42")
+	if err != nil || version != s.actor.TargetVersion {
+		return "", ErrPreflight
+	}
+	if s.expired() {
+		return "", ErrExpired
+	}
+	store, ok := s.store.(*postgres)
+	if !ok {
+		return "", ErrStore
+	}
+	n, err := store.claim(ctx, s.scope, handle)
+	if errors.Is(err, ErrNoClaim) {
+		status, readErr := store.lookup(ctx, s.scope, handle)
+		if readErr != nil {
+			return "", ErrStore
+		}
+		if status == "APPROVED" {
+			return "", ErrNoClaim
+		}
+		return status, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if ctx.Err() != nil || s.expired() {
+		return "", ErrUncertain
+	}
+	if err := s.target.Send(ctx, handle, version, n); err != nil {
+		return "", ErrUncertain
+	}
+	return "DISPATCHING", nil
+}

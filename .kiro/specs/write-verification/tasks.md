@@ -2,7 +2,7 @@
 
 The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. The interactive operator UI is pending.
 
-See the [validation record](../../../docs/validation.md). The next feature is WW-07. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../../docs/validation.md). The next feature is WW-08. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -56,10 +56,11 @@ See the [validation record](../../../docs/validation.md). The next feature is WW
 
 ## Week 3
 
-- [ ] 7. WW-07 · Commit a single dispatch claim
+- [x] 7. WW-07 · Commit a single dispatch claim
   - Implement lock order, quota reservation, unique claim, event and revision. Send only after commit acknowledgement.
   - Acceptance — Exactly one eligible claimant can invoke the target in the healthy 32-call race.
   - Test — Use independent database sessions and a start barrier. Simulate rollback and lost commit acknowledgement. Check the target count.
+  - Evidence — Both fresh Linux guest clusters produced one target call from 32 sessions. Lost commit and target replies caused no duplicate calls.
   - P0 · 6 h · Requires WW-03, WW-06
   - _Requirements: 5.3, 7.1, 7.2_
 

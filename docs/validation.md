@@ -61,6 +61,14 @@ The example policy enumerates 16 input combinations. It denies eleven, allows fo
 
 Each live cluster tested two concurrent operator processes on a single version-1 card. One returned a decision, one returned STALE and the replay was rejected. The gateway saw the terminal decision. SQL tests independently checked a version mismatch, body whitespace, an expired proposal, an expired assignment, a policy change, a denied proposal and the one-grant limit. The tests use synthetic content and temporary login identities only. Browser review has not been implemented.
 
+## WW-07 · One-use dispatch claim
+
+In each of two fresh PostgreSQL clusters, 32 independent sessions raced for one approved operation. One call reached the synthetic ticket adapter and the grader found one effect. A second slot under the same task could not spend the quota again. A stale target version failed preflight.
+
+A rollback left the grant available for a later explicit call. Suppressing the acknowledgement after a real commit caused zero sends. Suppressing the reply after a target write caused no resend. Across the four committed claims per cluster, the journal recorded four unique grants and four events with sequence numbers 1 through 4. The embedded SQL suite also checks that rolling back the claim restores the event cursor.
+
+The adapter uses a fixed version and a disposable ticket database. The test measures competing dispatch attempts. It does not establish exactly-once delivery or a final verified outcome for a real target.
+
 ## Reproduction
 
 - `make validate db-config` passed, including Go module verification, vet, the race detector, five embedded SQL checks, TypeScript and the offline reader.

@@ -4,5 +4,6 @@
 \connect ww_journal
 \ir sql/journal.sql
 \ir sql/review.sql
+\ir sql/dispatch.sql
 \connect ww_ticket
 \ir sql/ticket.sql

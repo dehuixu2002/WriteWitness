@@ -12,11 +12,14 @@ import (
 // A dedicated gateway connection is serialized here. Independent gateway
 // processes coordinate through the primary key, never through a shared mutex.
 type postgres struct {
-	mu sync.Mutex
-	db *pgx.Conn
+	mu     sync.Mutex
+	db     *pgx.Conn
+	commit commitFunc
 }
 
-func NewPostgres(db *pgx.Conn) Store { return &postgres{db: db} }
+func NewPostgres(db *pgx.Conn) Store {
+	return &postgres{db: db, commit: func(ctx context.Context, tx pgx.Tx) error { return tx.Commit(ctx) }}
+}
 
 func (p *postgres) createOrRead(ctx context.Context, b binding, payload string) (string, error) {
 	p.mu.Lock()

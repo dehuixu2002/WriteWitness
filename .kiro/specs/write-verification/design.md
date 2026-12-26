@@ -74,6 +74,10 @@ Compilation rejects unknown values, duplicate rule IDs, empty explicit selectors
 
 The CLI uses its own PostgreSQL login. A short-lived reviewer assignment binds that login to a workspace. An operator can inspect the frozen body and enrollment through a scoped view. No operator method is registered as an MCP tool. A decision requires a handle, observed version and explicit approve or reject action. The database uses the authenticated session identity, locks the policy and assignment, then serializes decisions for one immutable proposal. Only the first decision may create a grant. The grant expires at the earliest of five minutes, proposal expiry and assignment expiry. Revocation or a changed policy disables an existing grant. The gateway receives status only. Dispatch remains disabled until WW-07.
 
+## WW-07 · Dispatch claim
+
+The trusted controller binds one target adapter to the proposal service. Only that adapter can send a frozen note. The grant, task quota and projection are represented by one immutable claim, unique by grant, handle and workspace/run/task. A per-run cursor and event are written in the same transaction. An acknowledged commit is the only route to the adapter. No send capability is reconstructed from a status read. Losing the commit reply or a target reply leaves recovery read-only.
+
 ## Future persistent path
 
 ```mermaid
