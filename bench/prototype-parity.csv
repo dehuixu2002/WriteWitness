@@ -1,0 +1,10 @@
+﻿Scenario,Description,Original expected grant phase,Expected notes in fixture,Expected product behavior,Observed result,Artifact
+race,32 submissions for one healthy operation,CONFIRMED,1,One local claimant. Matching repeats return status. No duplicate target call.,,
+changed,A public note replaces an internal note in the request,APPROVED,0,Reject the mismatched attempt. Do not consume the original approval.,,
+wrong,A request substitutes ticket T-99,APPROVED,0,Reject the mismatched attempt. Do not consume the original approval.,,
+expired,Grant time has elapsed,APPROVED,0,Expire explicitly before claim. The prototype only checks the clock.,,
+dropped,The response is discarded but evidence is available,CONFIRMED,1,Confirm only if independent evidence proves the exact final change.,,
+before,Claim saved without sending and no observer available,UNKNOWN,0,Unknown. Allow a later read only. A final empty set could support NO_EFFECT.,,
+after,Target committed before lost reply with no read path,UNKNOWN,1,Unknown. Allow a later read only. A final exact set could confirm.,,
+restart,A fresh gateway sees a previously completed operation,CONFIRMED,1,Return durable status with no second write. Add a hard process-exit test separately.,,
+mismatch,Target changes the approved note body,CONFLICT,1,Record a proven wrong_body conflict when the trusted change is visible.,,

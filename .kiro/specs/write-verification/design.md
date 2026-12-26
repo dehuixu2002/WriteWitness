@@ -1,0 +1,105 @@
+# Design · Write verification
+
+## Milestones and decisions
+
+The first slice is a synthetic verification experiment with two real SDK links. A pure Go function evaluates a projected target view. The harness selects fault conditions and counts fixture invocations separately. No part of a model output may choose a fault, identity or grant. Between runs all temporary business state is discarded. WW-03 and WW-07 introduce independent storage and durable authority.
+
+```mermaid
+flowchart TD
+    H["Scripted runner"] -->|MCP stdio| G["Gateway"]
+    G -->|MCP stdio| T["Ticket fixture"]
+    T --> V["Restricted observation"]
+    G --> E["Pure evaluator"]
+    V --> E
+    E -->|Verdict| G
+    T --> C["Test-only journal"]
+    C -->|After prediction| H
+    H --> R["Sanitized report"]
+    R --> U["Local React reader"]
+```
+
+## Components and interfaces
+
+| Component | Responsibility | Authority it lacks |
+|---|---|---|
+| `cmd/ww` | CLI input, output, exit status and child startup | No arbitrary command or remote URL |
+| `internal/verify` | Typed observation contract, bounded decoder, pure verdicts | No I/O inside the decision function or access to grading labels |
+| `internal/lab` | Spawn pinned self, check capability discovery, dispatch once per process, simulate evidence loss | No durable identity or persistent grant |
+| `bench` | Synthetic evidence, reference labels and parity tables | No live credentials |
+| `web` | Show recorded outcomes and their evidence boundaries | No approval or replay endpoint |
+| `db` | PostgreSQL schema and role tests | No current runtime dependency |
+
+`ww check` accepts exactly one `ww.verifier-input.v1` envelope on stdin. Use exit 0 for a valid determination, including UNKNOWN or CONFLICT, and exit 2 for invalid input. A later CI comparison command will return 1 for a regression. The normalized input carries the signed-off expectation, a baseline version and a projection. In the transport experiment the gateway supplies the expectation independently. The observation never supplies the grant.
+
+The first profile exposes one `execute_note` tool with `operation` only. The gateway sends the synthetic approved fields to `add_note`. The model cannot submit server configuration or alternate arguments. The harness exercises negative calls before dispatch. Each session discovers exactly one expected tool. Request IDs are local to each leg. The logical handle survives multiple transport attempts within a run.
+
+The fixture records an invocation before responding, and a projected view separately. An exit before a reply is a transport failure. A tool-level error, missing projection and valid empty final projection are different facts. The laboratory relies on a trusted fixture producing a truthful synthetic seal. Separate anonymous pipes carry the observation and grader facts. A shared OS identity limits isolation. These observations have authority only inside the experiment.
+
+## Correctness properties
+
+| Property | Conditions | Validates requirements |
+|---|---|---|
+| P1 Blindness | Equal normalized inputs imply equal decisions, even with different hidden facts. | 1.2, 1.3, 2.2 |
+| P2 Sound confirmation | A positive outcome requires a complete scope, closed set and exactly one matching note. | 1.1, 2.1, 2.2 |
+| P3 Positive contradiction | A trusted, attributable immutable violation beats an incomplete but otherwise usable view. | 2.3 |
+| P4 Final absence | An empty open window stays unknown. Only the enforced final empty set proves absence. | 2.4 |
+| P5 Stable identity | Repeated change ID with equal fields is one fact. Divergent copies cannot certify. | 2.5 |
+| P6 Transport uncertainty | A dropped acknowledgement never justifies redispatch. The read can independently confirm. | 3.4, 7.2, 7.3 |
+| P7 Single winner | Matching concurrent requests share one outcome. Current guarantee is process-local. | 4.2, 7.1 |
+| P8 Least authority | Foreign intent, stale scope or competing decisions cannot consume a fresh user grant. | 6.1–6.4, 8.2 |
+| P9 Ordered recovery | Event cursor and state advance together. Stale workers cannot overwrite newer observations. | 5.3, 7.4, 8.3 |
+| P10 Evaluation integrity | The grader scores after prediction and records incorrect certainty and needless abstention separately. | 4.3, 9.1–9.3, 10.3 |
+
+## WW-03 · Database boundary test
+
+The trusted test launcher creates a private disposable PostgreSQL 17 instance. The native launcher accepts only Unix socket connections in a private directory. The Compose launcher uses the container loopback interface. Both load the same initialization SQL and test the same four group roles. Each role has one temporary service login. Every role probe starts a new client with a single password and a clean environment.
+
+One active run scopes fixture inserts and observer reads. The observer sees the selected operation, with visibility masked when requested. The fixture can append duplicates but cannot choose a different run. The grader reads unmasked evidence and cannot modify it. The journal identity cannot connect to the ticket database. The controller switches runs and checks that the prior observation disappears. These are disposable integration tests. The original nine-case transport demo still runs in memory. The isolated test uses the PostgreSQL-backed MCP proposal profile.
+
+## WW-04 · Scoped proposals
+
+A trusted launcher supplies one enrollment through a dedicated descriptor. Only the launcher chooses workspace, subject, role, run, task, slot, route, schema version, target version, verifier revision, policy epoch and deadline. The operation is an internal note on T-42. A proposal carries its literal body for review. The first approved profile still permits only the exact Reviewed note. No proposal can authorize its own dispatch.
+
+The proposal-only MCP profile has three fixed tools. `propose_note` accepts only ticket, visibility and body. `note_status` and `execute_note` take only an opaque handle. Pending execution is a status-only response. This profile has no downstream write capability. The WW-02 pre-approved synthetic transport experiment stays separate.
+
+The slot key is (workspace, run, task, slot). Private enrollment bytes bind the exact subject and revisions. A different subject cannot take over an occupied slot. The gateway inserts once and checks the immutable enrollment and typed payload on every reuse. A conflict returns no handle. Status queries match the full enrollment and handle. The gateway checks time before and after storage. PostgreSQL stores private bytes under a unique key, with INSERT and SELECT only. New connections can recover the same handle. A mutex-backed implementation supports the no-credential demo inside one process.
+
+## WW-05 · Finite policy
+
+The pinned rule set covers two roles (assistant and reviewer), two targets (T-42 and T-99), two visibilities and the actions ticket.add_note and operation.read. The negative-control target T-99 never becomes a valid proposal. Read decisions still require an exact enrollment and operation match. A missing rule, inactive revision or unknown context denies access. Deny wins over review, which wins over allow. Every allowed write is raised to at least human review.
+
+Compilation rejects unknown values, duplicate rule IDs, empty explicit selectors and unbounded positive writes. An omitted selector ranges over its finite domain. Simulation enumerates every combination and reports overlapping and fully shadowed rules. Only the embedded policy is active in this build. Checking another document is read-only and never activates it. The limits on grant duration and dispatch count are enforced by later approval and claim work.
+
+## WW-06 · Operator decision
+
+The CLI uses its own PostgreSQL login. A short-lived reviewer assignment binds that login to a workspace. An operator can inspect the frozen body and enrollment through a scoped view. No operator method is registered as an MCP tool. A decision requires a handle, observed version and explicit approve or reject action. The database uses the authenticated session identity, locks the policy and assignment, then serializes decisions for one immutable proposal. Only the first decision may create a grant. The grant expires at the earliest of five minutes, proposal expiry and assignment expiry. Revocation or a changed policy disables an existing grant. The gateway receives status only. Dispatch remains disabled until WW-07.
+
+## Future persistent path
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> DENIED: reject
+    PENDING --> APPROVED: review
+    PENDING --> EXPIRED: timeout
+    APPROVED --> DENIED: revoked
+    APPROVED --> EXPIRED: timeout
+    APPROVED --> DISPATCHING: guarded claim
+    DISPATCHING --> VERIFYING: inspect
+    DISPATCHING --> UNKNOWN: interrupted
+    UNKNOWN --> VERIFYING: observe only
+    VERIFYING --> CONFIRMED: exact effect
+    VERIFYING --> NO_EFFECT: final absence
+    VERIFYING --> CONFLICT: contradiction
+    VERIFYING --> UNKNOWN: incomplete evidence
+```
+
+Create a unique operation per subject-bound task slot. Bind operator approval to immutable typed arguments, target version, route, verifier revision, expiry and active policy epoch. A short PostgreSQL transaction locks policy head, task, operation, grant and stream head in order. After checking real time, it consumes one grant, inserts one unique claim and appends the matching event. Only the live winner with an acknowledged commit receives a transient send capability. Calls happen outside database locks. Crash recovery reads only and uses a generation guard. Do not use an expired lease to authorize a second send.
+
+The target's closure barrier must serialize future changes with finality. The observer must see all attributable changes across the declared resource scope. A target that cannot provide those facts may leave the operation UNKNOWN indefinitely. No exactly-once promise is made.
+
+## Testing and security boundary
+
+Run the reference pair, duplicate page, open/closed absence, malformed input and substitution tests before changing transports. Run integration tests in subprocesses with fixed synthetic inputs, a deadline and no API credentials. Reject extra output on protocol stdout. Store only bounded counts, reason codes, protocol identifiers and synthetic evidence in the UI report. Keep the disclosure of full test truth downstream of the decision. Add database process-kill and browser-staleness tests only when those components exist.
+
+Release evaluation follows `docs/evaluation.md`. Run no external actions in tests. The approval UI, persistent target integration, authenticated HTTP, policy engine, model evaluations and hosted release remain future work.

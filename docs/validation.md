@@ -1,0 +1,68 @@
+# Starter validation · 2026-12-26
+
+The following checks were run locally on Apple Silicon macOS with Go 1.27.5, MCP Go SDK v1.9.1 and Node 25.2.1. The GitHub workflow targets Linux and Node 24. It has not been run on a hosted runner.
+
+## WW-01 · Verifier contract
+
+The envelope freezes operation `demo-op`, ticket `T-42`, body `Reviewed`, visibility `internal`, one note and no collateral changes from baseline version 7. A trusted target must close the operation against further writes and expose all attributable changes to justify confirmation or final absence. The current synthetic fixture models those conditions. It supplies no proof about external systems.
+
+- `TestBlindPairAndNegativeControls` compares the masked inputs byte for byte, freezes decisions, then loads four labels. A checker that accepts a matching ticket ID falsely confirms a public note. An unconditional abstainer misses the fully observed internal note.
+- `TestMatrix` exercises C01–C12 in [the case matrix](../bench/verification-matrix.csv) and additional partial or inconsistent views. `TestLateCommit` covers an open empty read followed by an effect and closure.
+- The malformed-envelope and observation tests cover size, duplicate and unexpected keys, absent required values, nulls, substituted approval and trailing data.
+- [The original nine prototype scenarios](../bench/prototype-parity.csv) define comparison targets. Their empty result columns are intentional. Restart, expiration and durable parity remain unmeasured.
+
+## WW-02 · Real transport, synthetic business effects
+
+`TestRealStdio` runs nine isolated experiments. Both MCP sessions negotiate `2026-07-28`, list the expected single tool, and carry tool calls. Each run first rejects a foreign handle, a wrong input type and a supplied visibility override. The following counts exclude those invalid attempts. Every row made one target call. Each scenario is independent.
+
+| Scenario | Valid requests | Target reply | Notes created | Verifier |
+|---|---:|---|---:|---|
+| internal | 1 | accepted | 1 | CONFIRMED |
+| public | 1 | accepted | 1 | CONFLICT |
+| masked-internal | 1 | accepted | 1 | UNKNOWN |
+| masked-public | 1 | accepted | 1 | UNKNOWN |
+| lost-reply | 1 | connection lost | 1 | CONFIRMED |
+| exit-before | 1 | connection lost | 0 | UNKNOWN |
+| exit-after | 1 | connection lost | 1 | UNKNOWN |
+| refused | 1 | tool error | 0 | NO_EFFECT |
+| race | 32 | accepted | 1 | CONFIRMED |
+
+The projection and test facts use separate anonymous pipes. The process exits deliberately in the lost-reply and interruption cases. The grader count describes in-memory effects prior to exit. No durable commit is implied. A tool error alone cannot establish final absence. The refused case also supplies a closed empty projection. The concurrent case exercises 32 client calls released together in one process. The experiment measures neither throughput nor a distributed delivery guarantee.
+
+`make validate` passed locally. A separate `go test -count=12 ./internal/lab` passed all twelve repetitions. The reader test uses jsdom to exercise the built file, nine selectors, the comparison control, hidden evidence and trace disclosure. No visual browser or accessibility certification is claimed.
+
+## WW-03 · Live logins verified in two fresh clusters
+
+Run `make db-test` to reproduce five automated checks, including operator authorization. PGlite 0.3.16 ran the database catalog grants and the journal and ticket permission suites. The fourth test created two independent stores, inserted an internal or public note through the fixture view, and sent the observer projection to the Go CLI.
+
+| Observation from the database | Go result |
+|---|---|
+| Empty open set | UNKNOWN |
+| Masked internal and public notes | Byte-identical input and UNKNOWN for both |
+| Public note with visibility revealed | CONFLICT · wrong_visibility |
+| Matching internal note without closure | UNKNOWN |
+| Two internal notes with separate change IDs | CONFLICT · duplicate_creation |
+
+`make validate db-config` passed locally. The compiled preview was served on loopback and its HTTP response matched the single-file build. SQL tests in the embedded engine use role switching.
+
+The project runs PostgreSQL 17.12 inside an isolated Alpine Linux guest using `make db-isolated`. Two independent data directories were initialized, tested and removed. Each had four service logins that authenticated via SCRAM. Four cross-database attempts failed with database privilege errors. Five service SQL probes received SQLSTATE 42501. Duplicate notes remained distinct and masked fields were hidden. Both reviewers also authenticated independently. The gateway could neither call the decision function nor read grant records.
+
+Host macOS denied shared memory creation at initdb. The managed environment blocked Docker socket access and disallowed elevation. No host permissions were changed. Compose configuration validation passed. Two real Compose volume checks are still outstanding and are configured in CI.
+
+## WW-04 · Proposal binding
+
+A real stdio client listed the three proposal tools. Duplicate JSON keys, untrusted slot fields, changed visibility and malformed arguments were rejected. A 32-caller memory test returned one handle. Two independent PostgreSQL sessions submitted the same proposal to one slot. A third session recovered the same handle after disconnect. A trailing space and a different subject were rejected. Both live runs also started a fresh MCP gateway process with the same enrollment and recovered its pending status. These checks prove proposal reuse. Dispatch remains unimplemented for this profile.
+
+## WW-05 · Policy
+
+The example policy enumerates 16 input combinations. It denies eleven, allows four scoped reads and requires review for one write. A separate overlap fixture tested every permutation of three conflicting rules. Missing rules, stale epochs and inputs outside the domain deny access. A write allow still requires review. Simulation has no dependency on the database or grant creation.
+
+## WW-06 · Reviewer decision
+
+Each live cluster tested two concurrent operator processes on a single version-1 card. One returned a decision, one returned STALE and the replay was rejected. The gateway saw the terminal decision. SQL tests independently checked a version mismatch, body whitespace, an expired proposal, an expired assignment, a policy change, a denied proposal and the one-grant limit. The tests use synthetic content and temporary login identities only. Browser review has not been implemented.
+
+## Reproduction
+
+- `make validate db-config` passed, including Go module verification, vet, the race detector, five embedded SQL checks, TypeScript and the offline reader.
+- `make db-isolated` passed both live cluster runs with the current Go binaries.
+- `go test -count=6 ./internal/proposal ./internal/lab ./internal/policy` passed on the host.

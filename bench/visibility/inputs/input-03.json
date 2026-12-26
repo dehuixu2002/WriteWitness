@@ -1,0 +1,37 @@
+{
+  "schema": "ww.verifier-input.v1",
+  "authorization": {
+    "operation": "demo-op",
+    "ticket": "T-42",
+    "visibility": "internal",
+    "body": "Reviewed",
+    "count": 1,
+    "forbidOtherChanges": true
+  },
+  "baseline": {
+    "version": 7
+  },
+  "observation": {
+    "source": "target.restricted_view",
+    "scope": [
+      "notes",
+      "ticket.status"
+    ],
+    "targetEnforcedClose": true,
+    "completeChangeSet": true,
+    "attribution": "target_stamped_operation",
+    "recordCount": 1,
+    "missingFields": [],
+    "changes": [
+      {
+        "changeId": "change-1",
+        "operation": "demo-op",
+        "kind": "note.created",
+        "noteId": "note-1",
+        "ticket": "T-42",
+        "body": "Reviewed",
+        "visibility": "internal"
+      }
+    ]
+  }
+}

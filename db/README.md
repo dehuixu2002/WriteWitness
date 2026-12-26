@@ -1,0 +1,37 @@
+# WW-03 · PostgreSQL boundary
+
+The journal and ticket databases have separate access rules. One active run limits which changes the observer can read. Switching the run must hide all previous rows. The fixture allows duplicate writes so the verifier can detect them.
+
+| Group role | Allowed surface | Required denial |
+|---|---|---|
+| ww_gateway | Read and insert identities in ww_journal | No connection to ww_ticket |
+| ww_fixture | Append changes in the active run | No reads of raw changes or inserts into a foreign run |
+| ww_observer | Read projected changes for the active operation | No mask changes, raw facts or writes |
+| ww_reviewer | Inspect assigned proposals and decide through a restricted function | No direct changes to proposals or decisions, no connection to ww_ticket |
+| ww_grader | Read synthetic facts | No mutations or journal connection |
+
+## Reproduce the checks
+
+| Command | Needs | What it exercises |
+|---|---|---|
+| `make db-test` | Go, Node and npm | PGlite database privileges, rollback tests, isolated ticket stores and the compiled Go checker |
+| `make db-config` | Docker Compose v2 | Compose file interpolation and syntax |
+| `make db-isolated` | Node, Go, Python 3, curl | Two real PostgreSQL 17.12 clusters, distinct logins, persistence and competing CLI approvals in a Linux guest |
+| `make db-native` | Native PostgreSQL 17, OpenSSL | A disposable local cluster with private Unix socket and separate service logins |
+| `make db-smoke` | Running Docker engine, Compose v2 and OpenSSL | A new container and volume with the same login and permission checks |
+
+The embedded suite uses PostgreSQL compiled to WebAssembly. It exercises roles through SQL. It cannot prove service authentication or the availability of a separate PostgreSQL server. Two fresh stores contain different notes. The same observer view masks visibility on each. The test sends anonymous JSON to `bin/ww check` and compares both the bytes and verdicts. A visible public note or duplicate creation can prove a conflict. An empty or matching open view still lacks an authoritative closure barrier and stays UNKNOWN.
+
+The native launcher looks in `.local/toolchain/pgsql/bin` and then PATH. It creates a short-lived private directory under /tmp, disables TCP, and requires a host that allows PostgreSQL shared memory. The container launcher uses an isolated Compose project and no published port. Both start with empty data. They remove their own temporary clusters on exit. Never point the initialization and smoke scripts at an existing database.
+
+Five NOLOGIN group roles have distinct privileges. For live checks the launcher provisions four service logins and two reviewer logins with independent credentials. Each connection must succeed for its own database. A failed connection to another database counts as an expected denial only when the server reports the database privilege error. No service needs the bootstrap identity. Role-switching tests exercise table and view controls inside transactions that roll back.
+
+The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. Durable dispatch claims, event cursors, target closure, recovery and production identities remain separate work. The MCP demo still uses the process fixture.
+
+## Local isolated test
+
+The optional runner in `db/isolated` uses v86 to boot an Alpine Linux x86 guest in WebAssembly. It verifies 25 SHA-256 pins for the firmware, kernel and packages. The first build needs network access. Downloaded assets and guest binaries stay under `.local/ww-linux`. If a pinned upstream file changes or disappears the build fails. Review the new source and version before changing the manifest.
+
+The guest uses 512 MiB of virtual RAM, no host mounts and no network relay. Its image contains an explicit list of test scripts, SQL files, package files and two Go binaries. The PostgreSQL process runs as the unprivileged postgres user over a private Unix socket. Two consecutive clusters execute the same SQL and native smoke scripts. Embedded PGlite, native guest and Docker are distinct test environments.
+
+The gateway has no right to call `journal.decide`. The CLI authenticates using a separate temporary login with a workspace assignment. Each immutable proposal has version 1 until a decision is stored. The first decision moves it to version 2. An approval binds to the proposal handle and exact enrollment, the authenticated reviewer, assignment and active policy epoch. The cutoff is the earliest of task expiry, assignment expiry and 300 seconds. This build restricts approval to the exact synthetic note. A policy change or loss of the reviewer assignment prevents continued use. No claim is created here.

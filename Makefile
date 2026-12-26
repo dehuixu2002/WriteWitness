@@ -1,0 +1,98 @@
+SHELL := /bin/sh
+.DEFAULT_GOAL := help
+
+LOCAL := $(CURDIR)/.local
+ifneq ($(wildcard $(LOCAL)/toolchain/go/bin/go),)
+GO := $(LOCAL)/toolchain/go/bin/go
+export PATH := $(LOCAL)/toolchain/go/bin:$(PATH)
+export GOPATH := $(LOCAL)/gopath
+export GOCACHE := $(LOCAL)/go-build
+export GOTOOLCHAIN := local
+export GOENV := off
+else
+GO := go
+endif
+export npm_config_cache := $(LOCAL)/npm
+
+.PHONY: help build test race demo web-build dev validate db-config
+help:
+	@echo "make demo       Run nine synthetic MCP experiments and refresh the report"
+	@echo "make test       Verify modules, run integration tests and vet Go code"
+	@echo "make race       Run the Go race detector"
+	@echo "make web-build  Build and test an offline HTML report"
+	@echo "make dev        Refresh the report and serve the reader on loopback"
+	@echo "make validate   Run Go, race, browser report and embedded database checks"
+	@echo "make db-test    Test storage permissions and the Go verifier with PGlite"
+	@echo "make db-isolated  Test real PostgreSQL twice in a local WebAssembly guest"
+	@echo "make proposals    Exercise pending proposals over MCP stdio"
+	@echo "make policy       List all hypothetical policy decisions"
+	@echo "make db-native  Test a disposable native PostgreSQL 17 cluster"
+	@echo "make db-smoke   Test a disposable PostgreSQL 17 Compose project"
+	@echo "make db-config  Validate optional Compose configuration without starting it"
+
+build:
+	@mkdir -p bin
+	"$(GO)" build -trimpath -o bin/ww ./cmd/ww
+
+test:
+	"$(GO)" mod verify
+	"$(GO)" test -count=1 ./...
+	"$(GO)" vet ./...
+
+race:
+	"$(GO)" test -race -count=1 ./...
+
+demo: build
+	@set -eu; tmp=$$(mktemp web/src/report.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \
+	bin/ww demo > "$$tmp"; chmod 644 "$$tmp"; mv "$$tmp" web/src/report.json
+	@echo "Saved web/src/report.json. Run bin/ww demo for raw JSON."
+
+web/node_modules/.installed: web/package.json web/package-lock.json
+	npm --prefix web ci --ignore-scripts --no-audit --no-fund
+	@touch "$@"
+
+web-build: demo web/node_modules/.installed
+	npm --prefix web run build
+	node --test web/test/*.test.mjs
+
+dev: demo web/node_modules/.installed
+	npm --prefix web run dev
+
+validate: test race web-build db-test
+
+db/node_modules/.installed: db/package.json db/package-lock.json
+	npm --prefix db ci --ignore-scripts --no-audit --no-fund
+	@touch "$@"
+
+.PHONY: db-test db-native
+db-test: build db/node_modules/.installed
+	node --test db/storage.test.mjs
+
+db-native:
+	sh db/native-smoke.sh
+
+db-config:
+	docker compose --env-file .env.example config --quiet
+
+.PHONY: db-smoke
+db-smoke:
+	sh db/smoke.sh
+
+db/isolated/node_modules/.installed: db/isolated/package.json db/isolated/package-lock.json
+	npm --prefix db/isolated ci --ignore-scripts --no-audit --no-fund
+	@touch "$@"
+
+.PHONY: db-isolated
+db-isolated: db/isolated/node_modules/.installed
+	@mkdir -p .local/ww-linux
+	CGO_ENABLED=0 GOOS=linux GOARCH=386 "$(GO)" test -c -tags dbintegration -trimpath -ldflags="-s -w" -o .local/ww-linux/proposal.test ./internal/proposal
+	CGO_ENABLED=0 GOOS=linux GOARCH=386 "$(GO)" build -trimpath -ldflags="-s -w" -o .local/ww-linux/ww ./cmd/ww
+	python3 db/isolated/build.py
+	node db/isolated/run.mjs
+
+.PHONY: proposals policy
+proposals: build
+	bin/ww proposal-demo
+
+policy: build
+	bin/ww policy-check < internal/policy/default.json

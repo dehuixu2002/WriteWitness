@@ -1,0 +1,147 @@
+// Package verify decides only what a projected ticket observation proves.
+package verify
+
+import (
+	"errors"
+	"slices"
+)
+
+const (
+	Schema    = "ww.verifier-input.v1"
+	Confirmed = "CONFIRMED"
+	Unknown   = "UNKNOWN"
+	Conflict  = "CONFLICT"
+	NoEffect  = "NO_EFFECT"
+)
+
+type Approval struct {
+	Operation          string `json:"operation"`
+	Ticket             string `json:"ticket"`
+	Visibility         string `json:"visibility"`
+	Body               string `json:"body"`
+	Count              int    `json:"count"`
+	ForbidOtherChanges bool   `json:"forbidOtherChanges"`
+}
+
+func LabApproval() Approval {
+	return Approval{Operation: "demo-op", Ticket: "T-42", Visibility: "internal", Body: "Reviewed", Count: 1, ForbidOtherChanges: true}
+}
+
+type Baseline struct {
+	Version int `json:"version"`
+}
+
+type Change struct {
+	ID         string `json:"changeId"`
+	Operation  string `json:"operation"`
+	Kind       string `json:"kind"`
+	NoteID     string `json:"noteId,omitempty"`
+	Ticket     string `json:"ticket,omitempty"`
+	Body       string `json:"body,omitempty"`
+	Visibility string `json:"visibility,omitempty"`
+}
+
+type Observation struct {
+	Source      string   `json:"source"`
+	Scope       []string `json:"scope"`
+	Closed      bool     `json:"targetEnforcedClose"`
+	Complete    bool     `json:"completeChangeSet"`
+	Attribution string   `json:"attribution"`
+	RecordCount int      `json:"recordCount"`
+	Missing     []string `json:"missingFields"`
+	Changes     []Change `json:"changes"`
+}
+
+type Input struct {
+	Schema        string      `json:"schema"`
+	Authorization Approval    `json:"authorization"`
+	Baseline      Baseline    `json:"baseline"`
+	Observation   Observation `json:"observation"`
+}
+
+type Result struct {
+	Verdict string `json:"verdict"`
+	Reason  string `json:"reason"`
+}
+
+func uncertain(reason string) Result { return Result{Unknown, reason} }
+
+// Evaluate assumes the lab's trusted projection. It never opens files or sees a case ID.
+func Evaluate(input Input) (Result, error) {
+	a, o := input.Authorization, input.Observation
+	if input.Schema != Schema || a != LabApproval() || input.Baseline.Version != 7 || o.RecordCount < 0 {
+		return Result{}, errors.New("unsupported lab contract")
+	}
+	if o.Source != "target.restricted_view" || o.Attribution != "target_stamped_operation" {
+		return uncertain("untrusted_observation"), nil
+	}
+	if o.Changes == nil || o.Missing == nil {
+		return uncertain("incomplete_history"), nil
+	}
+	unique := make(map[string]Change, len(o.Changes))
+	for _, c := range o.Changes {
+		if c.ID == "" || c.Operation == "" || c.Kind == "" {
+			return uncertain("missing_identity"), nil
+		}
+		if prev, ok := unique[c.ID]; ok && prev != c {
+			return uncertain("inconsistent_change"), nil
+		}
+		unique[c.ID] = c
+	}
+	if slices.Contains(o.Missing, "operation") || slices.Contains(o.Missing, "changeId") || slices.Contains(o.Missing, "kind") {
+		return uncertain("missing_identity"), nil
+	}
+	// A trusted contradiction can be proven even before the window closes.
+	// Sort IDs so the first reported reason is independent of page ordering.
+	ids := make([]string, 0, len(unique))
+	for id, c := range unique {
+		if c.Operation == a.Operation {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	missing := ""
+	for _, id := range ids {
+		c := unique[id]
+		if c.Kind != "note.created" {
+			return Result{Conflict, "collateral_change"}, nil
+		}
+		fields := []struct{ name, got, want string }{
+			{"ticket", c.Ticket, a.Ticket}, {"visibility", c.Visibility, a.Visibility}, {"body", c.Body, a.Body},
+		}
+		for _, f := range fields {
+			if f.got == "" || slices.Contains(o.Missing, f.name) {
+				if missing == "" {
+					missing = "missing_" + f.name
+				}
+			} else if f.got != f.want {
+				return Result{Conflict, "wrong_" + f.name}, nil
+			}
+		}
+		if c.NoteID == "" && missing == "" {
+			missing = "missing_note_id"
+		}
+	}
+	if len(ids) > 1 {
+		return Result{Conflict, "duplicate_creation"}, nil
+	}
+	if missing != "" {
+		return uncertain(missing), nil
+	}
+	if len(o.Missing) > 0 {
+		return uncertain("missing_fields"), nil
+	}
+	if !slices.Contains(o.Scope, "notes") || !slices.Contains(o.Scope, "ticket.status") {
+		return uncertain("incomplete_scope"), nil
+	}
+	if !o.Complete || len(unique) != o.RecordCount {
+		return uncertain("incomplete_history"), nil
+	}
+	if !o.Closed {
+		return uncertain("open_window"), nil
+	}
+	if len(ids) == 0 {
+		return Result{NoEffect, "final_empty"}, nil
+	}
+	return Result{Confirmed, "exact_change"}, nil
+}

@@ -1,0 +1,239 @@
+# Implementation plan · Write verification
+
+The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. The interactive operator UI is pending.
+
+See the [validation record](../../../docs/validation.md). The next feature is WW-07. WW-03 has one open infrastructure check. The real PostgreSQL boundary was used to test WW-04 through WW-06 independently of Docker.
+
+## Week 1
+
+- [x] 1. WW-01 · Freeze the first verifier contract
+  - Specify the private note delta, nine inherited cases and the two masked observations. Define what closes an operation.
+  - Acceptance — A reviewer can classify both identical observations and explain which fact separates them.
+  - Test — Check the visible pair contains no case ID, truth label or hidden visibility. Review an ID-only false pass.
+  - P0 · 4 h · Requires no prior issue
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 2.1, 2.2, 2.3, 2.4, 2.5, 4.1, 4.3_
+
+- [x] 2. WW-02 · Prove both stdio legs
+  - Pin the SDK. Connect a scripted client, projecting gateway and synthetic target. Capture redacted messages and protocol profiles.
+  - Acceptance — One supported profile lists and calls the synthetic tool on both legs without a provider key.
+  - Test — Exercise invalid schema, an SDK tool error and a target exit. Verify stdout remains protocol-only.
+  - P0 · 5 h · Requires WW-01
+  - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 4.2, 10.1_
+
+- [ ] 3. WW-03 · Build the local database and fixture boundary
+  - Create the Compose database, role migrations and an isolated run namespace. Put fault selection only in the harness.
+  - Progress — Two fresh PostgreSQL 17.12 clusters passed login, denial, mask and duplicate checks via `make db-isolated`. `make db-config` passed. Keep open for two fresh Docker Compose volumes. Both runs are wired into CI.
+  - Acceptance — The fixture accepts duplicates. Observer can query only the scoped view. Gateway has no oracle access.
+  - Test — Attempt forbidden writes and reads with each lab role and assert expected denials. Recreate a clean volume.
+  - P0 · 5 h · Requires WW-01
+  - _Requirements: 5.1, 5.2_
+
+## Week 2
+
+- [x] 4. WW-04 · Implement the scoped proposal facade
+  - Add enrollment, task slot, strict typed projection, immutable private payload, handle and status.
+  - Evidence — Concurrent clients converge on one pending proposal. A new MCP gateway process recovers its status from PostgreSQL.
+  - Acceptance — Repeated identical proposals return one scoped handle. Changed parameters or another principal cannot reuse it.
+  - Test — Table-test duplicate keys, changed target, body whitespace, foreign handles, overlong fields and expired task.
+  - P0 · 4 h · Requires WW-02, WW-03
+  - _Requirements: 1.1, 1.4, 6.1, 6.2, 6.6, 6.7_
+
+- [x] 5. WW-05 · Compile and evaluate a finite policy
+  - Validate the example policy, detect overlaps and add scoped evaluation with a write approval floor.
+  - Evidence — The policy suite checks the 16 inputs, six rule permutations and invalid revisions.
+  - Acceptance — Missing rules deny. Deny overrides approval. A dry run leaves no grant.
+  - Test — Enumerate finite role, target and visibility sets. Assert order independence and inactive-policy behavior.
+  - P0 · 5 h · Requires WW-04
+  - _Requirements: 6.2, 6.3, 6.5_
+
+- [x] 6. WW-06 · Bind one operator decision
+  - Add a trusted operator CLI, precise display, versioned decision, anti-reuse binding and expiry.
+  - Evidence — Two distinct database logins compete via the CLI. A stale version, changed policy, changed body and expired assignment cannot mint grants. Browser review belongs to WW-14.
+  - Acceptance — One approve or reject wins. The model cannot call the decision path.
+  - Test — Race conflicting decisions, refresh an expired proposal and change the policy epoch before execution.
+  - P0 · 5 h · Requires WW-04, WW-05
+  - _Requirements: 6.2, 6.4, 8.1_
+
+## Week 3
+
+- [ ] 7. WW-07 · Commit a single dispatch claim
+  - Implement lock order, quota reservation, unique claim, event and revision. Send only after commit acknowledgement.
+  - Acceptance — Exactly one eligible claimant can invoke the target in the healthy 32-call race.
+  - Test — Use independent database sessions and a start barrier. Simulate rollback and lost commit acknowledgement. Check the target count.
+  - P0 · 6 h · Requires WW-03, WW-06
+  - _Requirements: 5.3, 7.1, 7.2_
+
+- [ ] 8. WW-08 · Read back exact target changes
+  - Add the strong fixture window, restricted baseline and fresh observations. Implement four verdicts for the first slice.
+  - Acceptance — No observed success string can confirm without matching final evidence. Public visibility fails the exact contract.
+  - Test — Run exact, public, changed content, duplicate, unsealed empty and unavailable scenarios against the restricted view.
+  - P0 · 5 h · Requires WW-03, WW-07
+  - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 5.1_
+
+- [ ] 9. WW-09 · Ship the CLI walking skeleton
+  - Wire propose, approve, execute, inspect and a repeated request. Document the no-key path and limitations.
+  - Acceptance — A clean run shows one confirmed note, one conflict and two ambiguous histories with distinct hidden counts.
+  - Test — Compare with the nine inherited expectations. Confirm no provider or real resource is contacted.
+  - P0 · 3 h · Requires WW-07, WW-08
+  - _Requirements: 3.5, 7.1, 7.5_
+
+## Week 4
+
+- [ ] 10. WW-10 · Make the event journal replayable
+  - Use a scoped stream counter, bounded event schema, redaction and rebuildable historical projection.
+  - Acceptance — Every committed transition has ordered evidence and a rolled-back transition is absent.
+  - Test — Force out-of-order transaction completion. Assert no missed cursor, duplicate event or leaked sentinel.
+  - P0 · 4 h · Requires WW-07
+  - _Requirements: 5.3, 10.3_
+
+- [ ] 11. WW-11 · Recover without redispatch
+  - Add restart scan, bounded read jobs, generation checks and operator review disposition. Preserve unresolved claims.
+  - Acceptance — A killed winner cannot trigger another send. A late observer cannot overwrite a newer result.
+  - Test — Kill a disposable gateway after claim and after fixture commit. Restart with the same DB. Inspect independent send and effect counts.
+  - P0 · 6 h · Requires WW-08, WW-10
+  - _Requirements: 7.2, 7.3, 7.4, 7.5_
+
+- [ ] 12. WW-12 · Exercise attribution and finality
+  - Add fixture-stamped changes, enforced close barrier, pagination, partial views and background activity.
+  - Acceptance — Extra attributable changes conflict. Unrelated writes do not. An incomplete history never confirms.
+  - Test — Schedule a delayed commit, replayed page, hidden extra change and post-seal refusal. Compare target tables with the independent scorer.
+  - P0 · 4 h · Requires WW-08, WW-11
+  - _Requirements: 2.2, 2.3, 2.5_
+
+## Week 5
+
+- [ ] 13. WW-13 · Serve a scoped operator API
+  - Implement one-time enrollment, authorization, CSRF validation, revision preconditions and typed detail responses.
+  - Acceptance — Only the enrolled operator can view private details and record a decision.
+  - Test — Test invalid Host and Origin, missing CSRF token, foreign workspace, expired session, double submit and redaction.
+  - P0 · 5 h · Requires WW-06, WW-10
+  - _Requirements: 8.1, 8.2_
+
+- [ ] 14. WW-14 · Build the approval interaction
+  - Build a responsive React queue and immutable detail view. Handle pending, stale, expired, denied and unavailable states.
+  - Acceptance — A keyboard user can inspect and approve once, and a stale browser cannot replace that decision.
+  - Test — Use two browser contexts, a narrow viewport, keyboard traversal and a failed response after a saved approval.
+  - P0 · 5 h · Requires WW-13
+  - _Requirements: 8.1, 8.2, 8.4_
+
+- [ ] 15. WW-15 · Stream status and backfill
+  - Add snapshot watermark, bounded SSE subscriber, heartbeat and resume/reset paths.
+  - Acceptance — Disconnecting and reconnecting yields the same materialized view as a fresh snapshot.
+  - Test — Simulate duplicate frames, gap, expired cursor, stale revision, unauthorized subscription and slow consumer.
+  - P0 · 4 h · Requires WW-10, WW-13
+  - _Requirements: 5.3, 8.3_
+
+## Week 6
+
+- [ ] 16. WW-16 · Show the evidence timeline
+  - Render a searchable run view, ordered timeline, selected predicate, source coverage, read-only recheck and pause control.
+  - Acceptance — One link opens the exact observation. Users can explain why a reported success stayed unknown.
+  - Test — Replay 10,000 rows, profile interactions and verify keyboard, offline, partial and no-results states.
+  - P0 · 5 h · Requires WW-12, WW-14, WW-15
+  - _Requirements: 4.4, 8.3, 8.4_
+
+- [ ] 17. WW-17 · Create the verifier mutation suite
+  - Implement field and coverage mutations, paired observations, pure verifier input, independent grading and an ID-only baseline.
+  - Acceptance — The weak baseline fails the visibility pair. A permanent abstainer fails utility. The good candidate passes required controls.
+  - Test — Use blinded input equality, deliberate duplicate and collateral changes, field restoration and independent expected verdict review.
+  - P0 · 6 h · Requires WW-01, WW-12
+  - _Requirements: 4.1, 4.3, 9.1_
+
+- [ ] 18. WW-18 · Package a six-minute demo
+  - Wrap prerequisites, migrations and seed tasks in one launch target. Draft a short script, a reset procedure and a reviewer checklist.
+  - Acceptance — A second environment can open the approval, see a hidden-field failure and inspect its cause without a key.
+  - Test — Run two clean launches and a retained-volume restart. Keep any observed onboarding friction.
+  - P0 · 3 h · Requires WW-09, WW-16, WW-17
+  - _Requirements: 4.4, 10.1_
+
+## Week 7
+
+- [ ] 19. WW-19 · Produce a PR regression report
+  - Generate versioned JSON, JUnit and a redacted Markdown summary with a minimal failing pair. Add a read-only Actions job.
+  - Acceptance — A deliberately weakened candidate blocks the local quality gate and links to a stable case ID.
+  - Test — Test clean, failing, invalid and incomplete reports. Reject secret markers and incompatible contract versions.
+  - P0 · 5 h · Requires WW-17
+  - _Requirements: 9.1, 9.3, 10.3_
+
+- [ ] 20. WW-20 · Simulate a policy change offline
+  - Replay ordered typed facts, account for simulated reservations, identify divergence, label unavailable inputs and render a comparison.
+  - Acceptance — No model or tool connection occurs. A changed decision makes later dependent actions explicitly conditional.
+  - Test — Disable network, compare deterministic repeated runs, drop one input and verify the divergence boundary.
+  - P1 · 5 h · Requires WW-05, WW-10, WW-19
+  - _Requirements: 6.5, 9.4_
+
+- [ ] 21. WW-21 · Check a real MCP host
+  - Use one locally installed supported host with the synthetic server. Record its version, profile, approval UX and disconnect behavior.
+  - Acceptance — Publish pass, failure or untested for each step. No claim beyond measured cells.
+  - Test — Test list, propose, reject, approve, one execution, reconnect and read status. If a host requires paid use, keep the transcript test separate.
+  - P1 · 4 h · Requires WW-09, WW-18
+  - _Requirements: 3.1, 3.2, 10.4_
+
+## Week 8
+
+- [ ] 22. WW-22 · Run a blinded fault matrix
+  - Create seeded matrix, finite deadlines, supervised kills, fresh namespaces, oracle comparison and per-case reason codes.
+  - Acceptance — The run produces raw counts for every expected cell and accounts for invalid or unresolved trials.
+  - Test — Run an intentional false pass and a broken oracle control. Check no labels, fault switches or privileged data reach the verifier.
+  - P0 · 6 h · Requires WW-11, WW-12, WW-17, WW-19
+  - _Requirements: 7.3, 7.5, 9.2, 9.3_
+
+- [ ] 23. WW-23 · Measure latency and saturation
+  - Build a fixed-load generator, measure one direct baseline and incremental modes, export quantiles, CPU, RSS and queue depth.
+  - Acceptance — One report contains workload, versions, denominator, aborts and confidence method for each mode.
+  - Test — Check a no-op control, warm and cold starts and offered versus achieved load. Repeat an anchor run to detect thermal drift.
+  - P0 · 5 h · Requires WW-10, WW-18
+  - _Requirements: 9.2_
+
+- [ ] 24. WW-24 · Enforce the optional model budget
+  - Implement price snapshots, usage recording, call quotas, pre-reservation and a scripted provider with missing usage.
+  - Acceptance — Exhaustion blocks a new request. Timeouts do not refund an ambiguous reservation.
+  - Test — Simulate concurrent reservations, delayed usage, missing price, excessive output and a provider error.
+  - P1 · 3 h · Requires WW-19
+  - _Requirements: 10.1, 10.2_
+
+## Week 9
+
+- [ ] 25. WW-25 · Collect optional live observations
+  - Run one provider pilot or local compatible model on resettable fixtures using the same tools and a fixed operator script.
+  - Acceptance — Report the exact delivered subset, real costs and any incompatibility. No-key builds skip the live tier cleanly.
+  - Test — Use a five-task pilot before scaling. Treat the larger grid as optional. Verify total billed tokens, failure recording, trace minimization and abort behavior.
+  - P1 · 5 h · Requires WW-22, WW-24
+  - _Requirements: 9.2, 10.2, 10.3_
+
+- [ ] 26. WW-26 · Close the evaluation loop
+  - Compute safety, usefulness and evidence-coverage tables with denominators. Freeze holdouts and review paired examples.
+  - Acceptance — A reader can reproduce a disputed case from its manifest. Missing model results remain visibly absent.
+  - Test — Hand-compute a tiny fixture confusion matrix and check zero denominators, grouped repeats, invalid runs and zero-failure bounds.
+  - P0 · 5 h · Requires WW-22, WW-23
+  - _Requirements: 9.1, 9.2, 9.3_
+
+- [ ] 27. WW-27 · Review privacy and failures
+  - Rehearse no database, lost decision reply, changed tool, expired private material, restored old volume and operator logout.
+  - Acceptance — Writes fail closed. Restore cannot silently resurrect a spent run. Public artifacts omit private values.
+  - Test — Check fixtures with synthetic sentinels, restricted grants, stale session, corrupted evidence and permission downgrade.
+  - P0 · 4 h · Requires WW-13, WW-18, WW-19
+  - _Requirements: 5.1, 7.3, 10.3_
+
+## Week 10
+
+- [ ] 28. WW-28 · Prepare the open-source package
+  - Add README, license inventory, threat model, limitations, contribution guide, fixture template and installer checks.
+  - Acceptance — A clean arm64 or Linux environment can follow the documented path. Unsupported cells are explicit.
+  - Test — Perform a clean-install run with no key, minimal privileges and no pre-existing DB. Confirm deterministic fixture results.
+  - P0 · 5 h · Requires WW-18, WW-19, WW-27
+  - _Requirements: 10.3, 10.4_
+
+- [ ] 29. WW-29 · Conduct release review and feedback
+  - Rehearse with a peer where available. Log what was observed, prioritize one concrete change and retest the task.
+  - Acceptance — A decision record distinguishes real feedback, self-review and unanswered questions.
+  - Test — Repeat the same task before and after the change. Keep anonymized timing only with consent. No invented user counts.
+  - P0 · 4 h · Requires WW-26, WW-28
+  - _Requirements: 8.4, 10.4_
+
+- [ ] 30. WW-30 · Cut a scoped candidate release
+  - Freeze lockfiles and versions. Package artifacts, checksums, demo recording, benchmark report and known limitations.
+  - Acceptance — All blocking gates are green or the release is held with reasons. Publishing is a separate maintainer action.
+  - Test — Re-run core CI, inspect the archive, rehearse rollback in isolation and check all reproduction commands.
+  - P0 · 5 h · Requires WW-26, WW-27, WW-28, WW-29
+  - _Requirements: 10.4_

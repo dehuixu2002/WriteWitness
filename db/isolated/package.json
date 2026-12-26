@@ -1,0 +1,7 @@
+{
+  "dependencies": {
+    "v86": "0.5.524"
+  },
+  "name": "writewitness-db-isolated",
+  "private": true
+}

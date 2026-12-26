@@ -1,0 +1,177 @@
+{
+  "schema": "ww.lab-report.v1",
+  "sdk": "v1.9.1",
+  "runs": [
+    {
+      "scenario": "internal",
+      "operation": "demo-op",
+      "requests": 1,
+      "outerProtocol": "2026-07-28",
+      "decision": {
+        "reply": "accepted",
+        "innerProtocol": "2026-07-28",
+        "outerRPC": "6",
+        "result": {
+          "verdict": "CONFIRMED",
+          "reason": "exact_change"
+        }
+      },
+      "targetCalls": 1,
+      "targetRows": 1,
+      "truthVisibility": "internal",
+      "innerRPC": "3"
+    },
+    {
+      "scenario": "public",
+      "operation": "demo-op",
+      "requests": 1,
+      "outerProtocol": "2026-07-28",
+      "decision": {
+        "reply": "accepted",
+        "innerProtocol": "2026-07-28",
+        "outerRPC": "6",
+        "result": {
+          "verdict": "CONFLICT",
+          "reason": "wrong_visibility"
+        }
+      },
+      "targetCalls": 1,
+      "targetRows": 1,
+      "truthVisibility": "public",
+      "innerRPC": "3"
+    },
+    {
+      "scenario": "masked-internal",
+      "operation": "demo-op",
+      "requests": 1,
+      "outerProtocol": "2026-07-28",
+      "decision": {
+        "reply": "accepted",
+        "innerProtocol": "2026-07-28",
+        "outerRPC": "6",
+        "result": {
+          "verdict": "UNKNOWN",
+          "reason": "missing_visibility"
+        }
+      },
+      "targetCalls": 1,
+      "targetRows": 1,
+      "truthVisibility": "internal",
+      "innerRPC": "3"
+    },
+    {
+      "scenario": "masked-public",
+      "operation": "demo-op",
+      "requests": 1,
+      "outerProtocol": "2026-07-28",
+      "decision": {
+        "reply": "accepted",
+        "innerProtocol": "2026-07-28",
+        "outerRPC": "6",
+        "result": {
+          "verdict": "UNKNOWN",
+          "reason": "missing_visibility"
+        }
+      },
+      "targetCalls": 1,
+      "targetRows": 1,
+      "truthVisibility": "public",
+      "innerRPC": "3"
+    },
+    {
+      "scenario": "lost-reply",
+      "operation": "demo-op",
+      "requests": 1,
+      "outerProtocol": "2026-07-28",
+      "decision": {
+        "reply": "connection_lost",
+        "innerProtocol": "2026-07-28",
+        "outerRPC": "6",
+        "result": {
+          "verdict": "CONFIRMED",
+          "reason": "exact_change"
+        }
+      },
+      "targetCalls": 1,
+      "targetRows": 1,
+      "truthVisibility": "internal",
+      "innerRPC": "3"
+    },
+    {
+      "scenario": "exit-before",
+      "operation": "demo-op",
+      "requests": 1,
+      "outerProtocol": "2026-07-28",
+      "decision": {
+        "reply": "connection_lost",
+        "innerProtocol": "2026-07-28",
+        "outerRPC": "6",
+        "result": {
+          "verdict": "UNKNOWN",
+          "reason": "observer_unavailable"
+        }
+      },
+      "targetCalls": 1,
+      "targetRows": 0,
+      "truthVisibility": "none",
+      "innerRPC": "3"
+    },
+    {
+      "scenario": "exit-after",
+      "operation": "demo-op",
+      "requests": 1,
+      "outerProtocol": "2026-07-28",
+      "decision": {
+        "reply": "connection_lost",
+        "innerProtocol": "2026-07-28",
+        "outerRPC": "6",
+        "result": {
+          "verdict": "UNKNOWN",
+          "reason": "observer_unavailable"
+        }
+      },
+      "targetCalls": 1,
+      "targetRows": 1,
+      "truthVisibility": "internal",
+      "innerRPC": "3"
+    },
+    {
+      "scenario": "refused",
+      "operation": "demo-op",
+      "requests": 1,
+      "outerProtocol": "2026-07-28",
+      "decision": {
+        "reply": "tool_error",
+        "innerProtocol": "2026-07-28",
+        "outerRPC": "6",
+        "result": {
+          "verdict": "NO_EFFECT",
+          "reason": "final_empty"
+        }
+      },
+      "targetCalls": 1,
+      "targetRows": 0,
+      "truthVisibility": "none",
+      "innerRPC": "3"
+    },
+    {
+      "scenario": "race",
+      "operation": "demo-op",
+      "requests": 32,
+      "outerProtocol": "2026-07-28",
+      "decision": {
+        "reply": "accepted",
+        "innerProtocol": "2026-07-28",
+        "outerRPC": "6",
+        "result": {
+          "verdict": "CONFIRMED",
+          "reason": "exact_change"
+        }
+      },
+      "targetCalls": 1,
+      "targetRows": 1,
+      "truthVisibility": "internal",
+      "innerRPC": "3"
+    }
+  ]
+}

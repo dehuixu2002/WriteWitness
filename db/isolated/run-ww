@@ -1,0 +1,8 @@
+set -eu
+export PATH=/usr/libexec/postgresql17:/bin:/usr/bin:/sbin:/usr/sbin
+id
+postgres --version
+for i in 1 2; do
+  echo "new database cluster $i"
+  sh db/native-smoke.sh
+done

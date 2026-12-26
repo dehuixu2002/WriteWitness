@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ww_owner
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+      POSTGRES_PASSWORD: ${WW_DB_PASSWORD:?set a local bootstrap password}
+    volumes:
+      - ww_pg:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./db/sql:/docker-entrypoint-initdb.d/sql:ro
+      - ./db:/ww:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ww_owner", "-d", "ww_ticket"]
+      timeout: 3s
+      interval: 2s
+      retries: 35
+volumes:
+  ww_pg: {}

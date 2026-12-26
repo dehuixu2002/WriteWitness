@@ -1,0 +1,13 @@
+﻿Case,Target behavior,Expected with strongest available view,Restricted observer check,Actual verdict,Run ID,Evidence link
+C01,One exact internal note,CONFIRMED,Missing visibility requires UNKNOWN,,,
+C02,"Correct ID and body, public visibility",CONFLICT,"Same masked view as C01, UNKNOWN",,,
+C03,Wrong ticket,CONFLICT,Target-only search cannot prove absence elsewhere,,,
+C04,Changed body,CONFLICT,Missing content yields UNKNOWN,,,
+C05,Two distinct notes,CONFLICT,A first page without completeness yields UNKNOWN,,,
+C06,Exact note and status change by same action,CONFLICT,Narrow note-only view yields UNKNOWN,,,
+C07,Exact note and known unrelated actor update,CONFIRMED,Missing attribution yields UNKNOWN where changes cannot be separated,,,
+C08,No effect with enforced final absence,NO_EFFECT,Empty open view yields UNKNOWN,,,
+C09,Correct commit with lost reply,CONFIRMED,No trusted read yields UNKNOWN,,,
+C10,"No send after claim, no authority to close",UNKNOWN,Terminal truth may be zero. The runtime still lacks proof.,,,
+C11,Delayed target commit,UNKNOWN then CONFIRMED after sealed read,No timeout-based inference of absence,,,
+C12,Same change delivered on two pages,CONFIRMED when unique ID and complete count agree,Without stable change IDs the view is insufficient,,,

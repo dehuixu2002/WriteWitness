@@ -1,0 +1,82 @@
+:root {
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #152e37;
+  background: #f4f7f6;
+  --muted: #526671;
+  --line: #dbe4e3;
+  --green: #006958;
+}
+* { box-sizing: border-box }
+body, p, h1, h2, dl, dd { margin: 0 }
+button { color: inherit; background: none; font: inherit; border: 0; cursor: pointer }
+button:focus-visible, summary:focus-visible { outline: 3px solid #2675c5; outline-offset: -3px }
+.wrap { margin: 0 auto; max-width: 1160px; width: 91% }
+header { background: white; border-bottom: 1px solid var(--line) }
+.top, .intro, .eyebrow, .compare, .brand, .evidence>div { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+.top { min-height: 69px }
+.brand { font-size: 19px; font-weight: 720; letter-spacing: -.65px; gap: 10px }
+.meta { font-size: 13px; color: var(--muted); text-align: right }
+.meta b, .profile span { color: #91aaa3; margin: 0 6px }
+.intro { padding: 38px 0 25px; align-items: end }
+h1, h2 { line-height: 1.17; letter-spacing: -.04em; font-weight: 660; text-wrap: balance }
+h1 { font-size: clamp(30px, 4vw, 40px); margin-bottom: 8px }
+h2 { font-size: clamp(25px, 2.5vw, 32px); margin: 24px 0 10px }
+p, footer, dt { color: var(--muted) }
+.profile, .num, code, .count, .badge { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 12px }
+.profile { color: var(--muted); flex-shrink: 0; padding-bottom: 3px }
+.grid { display: grid; grid-template-columns: minmax(360px, .89fr) minmax(0, 1.25fr); align-items: start; gap: 22px }
+.panel { background: white; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 3px 6px #14333704 }
+.eyebrow { font-size: 11.5px; font-weight: 700; letter-spacing: .11em; color: var(--muted); text-transform: uppercase }
+.cases .eyebrow { padding: 17px 21px; border-bottom: 1px solid var(--line) }
+.count { color: #36554e; background: #edf2f1; padding: 1px 8px; border-radius: 4px }
+.cases { overflow: hidden }
+.cases button { width: 100%; min-height: 55px; line-height: 1.35; padding: 11px 20px; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 13px; font-size: 14px; font-weight: 550; text-align: left }
+.cases button + button { border-top: 1px solid #edf1f1 }
+.cases button:hover { background: #f5f9f8 }
+.cases button[aria-pressed=true] { background: #e6f5ef; color: #004d40; box-shadow: inset 4px 0 var(--green) }
+.num { color: #63777c; font-size: 11px; font-weight: 500 }
+.badge { font-size: 10.8px; font-weight: 650; letter-spacing: .03em; padding: 4px 8px; border-radius: 5px; line-height: 1.3; white-space: nowrap }
+.CONFIRMED { color: #00644d; background: #d3f3e5 }
+.CONFLICT { color: #a32c24; background: #ffe4de }
+.UNKNOWN { color: #805010; background: #fff0c9 }
+.NO_EFFECT { color: #405779; background: #e6edfa }
+.detail { padding: 25px 30px }
+.explain { line-height: 1.6; max-width: 54ch }
+.evidence { margin: 19px 0 }
+.evidence>div { padding: 10px 0; border-top: 1px solid #e7ecec; font-size: 14px }
+.evidence dd { text-align: right; overflow-wrap: anywhere; font-weight: 550 }
+code { font-size: 12.5px; color: #2e4e58 }
+details { font-size: 13px }
+summary { cursor: pointer; font-size: 14px; font-weight: 600; padding: 13px 0 }
+summary::marker { color: var(--green) }
+.truth { padding: 0 15px; border-radius: 9px; background: #f1f6f5; color: #22584c }
+.facts { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; padding: 14px 0 }
+.facts dt { font-size: 12px }
+.facts dd { font-size: 17px; font-weight: 650 }
+.trace { margin: 3px 0 8px; padding: 0 15px }
+.trace .evidence { margin: 0 }
+.trace p { padding: 4px 0 14px }
+.compare { width: 100%; padding: 12px 0 0; border-top: 1px solid var(--line); color: var(--green); text-align: left; font-size: 14px; font-weight: 610 }
+.compare:hover { text-decoration: underline }
+.compare span { font-size: 21px }
+footer { padding: 23px 0 30px; font-size: 12.5px }
+@media (max-width: 865px) {
+  .intro { flex-wrap: wrap; padding-top: 25px }
+  .grid { grid-template-columns: 1fr; gap: 16px }
+  .cases { max-height: 270px; overflow-y: auto }
+  .cases .eyebrow { background: white; position: sticky; top: 0; padding-block: 11px }
+  .cases button { min-height: 50px; scroll-margin-top: 46px }
+  .detail { padding: 22px }
+}
+@media (max-width: 470px) {
+  .wrap { width: 94% }
+  .top, .intro { padding-inline: 5px }
+  .meta { font-size: 11px; max-width: 105px }
+  .meta b { display: none }
+  .cases button { gap: 9px; padding-inline: 13px; font-size: 13px }
+  .badge { font-size: 10px }
+  .detail { padding: 17px }
+  .evidence>div { font-size: 13px; gap: 6px }
+  .evidence code { font-size: 11px }
+  .facts dt { font-size: 11px }
+}

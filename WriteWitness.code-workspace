@@ -1,0 +1,21 @@
+{
+  "folders": [{ "name": "WriteWitness", "path": "." }],
+  "settings": {
+    "files.exclude": {
+      "**/.local": true,
+      "**/node_modules": true,
+      "web/dist": true,
+      "bin": true
+    },
+    "files.watcherExclude": {
+      "**/.local/**": true,
+      "**/node_modules/**": true,
+      "**/web/dist/**": true
+    },
+    "search.exclude": {
+      "**/.local/**": true,
+      "**/node_modules/**": true,
+      "**/web/dist/**": true
+    }
+  }
+}

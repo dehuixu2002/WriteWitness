@@ -1,0 +1,30 @@
+[
+  {
+    "input": "input-01.json",
+    "case": "C01",
+    "truthVisibility": "internal",
+    "expected": "UNKNOWN",
+    "reason": "missing_visibility"
+  },
+  {
+    "input": "input-02.json",
+    "case": "C02",
+    "truthVisibility": "public",
+    "expected": "UNKNOWN",
+    "reason": "missing_visibility"
+  },
+  {
+    "input": "input-03.json",
+    "case": "C01",
+    "truthVisibility": "internal",
+    "expected": "CONFIRMED",
+    "reason": "exact_change"
+  },
+  {
+    "input": "input-04.json",
+    "case": "C02",
+    "truthVisibility": "public",
+    "expected": "CONFLICT",
+    "reason": "wrong_visibility"
+  }
+]

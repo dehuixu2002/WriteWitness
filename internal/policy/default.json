@@ -1,0 +1,42 @@
+{
+  "schema": "ww.policy.v1",
+  "revision": 7,
+  "default": "deny",
+  "limits": {
+    "maxWritesPerTask": 1,
+    "approvalSeconds": 300,
+    "maxBodyBytes": 512
+  },
+  "rules": [
+    {
+      "id": "block-public",
+      "action": "ticket.add_note",
+      "visibility": [
+        "public"
+      ],
+      "effect": "deny"
+    },
+    {
+      "id": "private-note",
+      "action": "ticket.add_note",
+      "roles": [
+        "assistant"
+      ],
+      "targets": [
+        "T-42"
+      ],
+      "visibility": [
+        "internal"
+      ],
+      "effect": "require_approval"
+    },
+    {
+      "id": "own-status",
+      "action": "operation.read",
+      "roles": [
+        "assistant"
+      ],
+      "effect": "allow"
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+BEGIN;
+-- Role switching narrows privileges while retaining the authenticated login.
+-- The isolated smoke suite also uses two real, independent reviewer sessions.
+INSERT INTO journal.reviewers(login,workspace,expires_at)
+VALUES (session_user,'demo',clock_timestamp()+interval '100 seconds');
+INSERT INTO journal.proposals(workspace,run_id,task,slot,handle,binding,payload,expires_at)
+SELECT 'demo','run','task','slot-'||i,
+       ('00000000-0000-4000-8000-00000000000'||i)::uuid,
+       convert_to(jsonb_build_object('workspace','demo','run','run','task','task','slot','slot-'||i,
+         'role','assistant','subject','alice','route','ticket.add_note','targetVersion',7,
+         'toolRevision','note.v1','verifier','verifier.v1','policyEpoch',7,
+         'expiresAt',extract(epoch FROM deadline)::bigint)::text,'UTF8'),
+       convert_to(jsonb_build_object('ticket','T-42','visibility','internal',
+         'body',CASE WHEN i=5 THEN 'Reviewed ' ELSE 'Reviewed' END)::text,'UTF8'),deadline
+FROM (SELECT i,date_trunc('second',clock_timestamp())+
+      CASE WHEN i=3 THEN interval '-1 second' ELSE interval '10 minutes' END AS deadline
+      FROM generate_series(1,6) AS i) examples;
+
+SET LOCAL ROLE ww_reviewer;
+DO $$
+BEGIN
+    IF journal.decide('00000000-0000-4000-8000-000000000001',2,'approve')<>'STALE' OR
+       journal.decide('00000000-0000-4000-8000-000000000001',1,'approve')<>'APPROVED' THEN
+        RAISE EXCEPTION 'version guard failed';
+    END IF;
+    IF journal.decide('00000000-0000-4000-8000-000000000001',1,'reject')<>'STALE' THEN
+        RAISE EXCEPTION 'decision could be replaced';
+    END IF;
+    IF journal.decide('00000000-0000-4000-8000-000000000002',1,'reject')<>'DENIED' THEN
+        RAISE EXCEPTION 'reject failed';
+    END IF;
+    IF journal.decide('00000000-0000-4000-8000-000000000003',1,'approve')<>'EXPIRED' THEN
+        RAISE EXCEPTION 'expired task approved';
+    END IF;
+    IF journal.decide('00000000-0000-4000-8000-000000000005',1,'approve')<>'OUT_OF_SCOPE' THEN
+        RAISE EXCEPTION 'changed body approved';
+    END IF;
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM journal.decisions)<>2 OR (SELECT count(grant_id) FROM journal.decisions)<>1
+       OR NOT EXISTS (SELECT FROM journal.decisions d JOIN journal.reviewers r USING(assignment)
+                      WHERE d.reviewer=session_user AND d.valid_until=r.expires_at) THEN
+        RAISE EXCEPTION 'wrong grant count, actor or expiry';
+    END IF;
+END $$;
+UPDATE journal.policy_head SET epoch=8;
+SET LOCAL ROLE ww_reviewer;
+DO $$
+BEGIN
+    IF journal.decide('00000000-0000-4000-8000-000000000004',1,'approve')<>'STALE'
+       OR (SELECT state FROM journal.review_cards WHERE handle='00000000-0000-4000-8000-000000000001')<>'STALE' THEN
+        RAISE EXCEPTION 'old policy accepted';
+    END IF;
+END $$;
+RESET ROLE;
+UPDATE journal.reviewers SET expires_at=clock_timestamp()-interval '1 second';
+SET LOCAL ROLE ww_reviewer;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM journal.review_cards)
+       OR journal.decide('00000000-0000-4000-8000-000000000006',1,'approve')<>'EXPIRED' THEN
+        RAISE EXCEPTION 'expired session retained authority';
+    END IF;
+END $$;
+RESET ROLE;
+ROLLBACK;

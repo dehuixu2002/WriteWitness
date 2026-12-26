@@ -1,0 +1,15 @@
+#!/bin/sh
+export PATH=/usr/libexec/postgresql17:/bin:/usr/bin:/sbin:/usr/sbin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/shm
+mount -t tmpfs tmpfs /dev/shm
+chmod 1777 /tmp /dev/shm
+chown 1000:1000 /home/postgres
+echo WW_GUEST_START
+uname -a
+cd /ww
+if su postgres -s /bin/sh -c 'sh /run-ww'; then echo WW_GUEST_OK; else echo WW_GUEST_FAIL; fi
+sleep 180
