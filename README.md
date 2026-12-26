@@ -8,7 +8,7 @@ The approved action adds one internal note to ticket T-42. One experiment return
 
 ## Run locally
 
-Open the **WriteWitness** folder in Kiro or load `WriteWitness.code-workspace` to keep the source and Kiro specs visible together. Use macOS or Linux, Go 1.25 or newer, GNU Make and Node 24 with npm. The integration harness passes extra file descriptors to child processes. The Go race detector needs a C toolchain. On Apple Silicon with no Go installed, run `sh scripts/go-macos-arm64.sh` once. The script installs a pinned toolchain under this folder only. Initial dependency installation needs network access.
+Open the **WriteWitness** folder in your editor. The included `WriteWitness.code-workspace` is optional. Use macOS or Linux, Go 1.25 or newer, GNU Make and Node 24 with npm. The integration harness passes extra file descriptors to child processes. The Go race detector needs a C toolchain. On Apple Silicon with no Go installed, run `sh scripts/go-macos-arm64.sh` once. The script installs a pinned toolchain under this folder only. Initial dependency installation needs network access.
 
 | Command | Result |
 |---|---|
@@ -19,6 +19,7 @@ Open the **WriteWitness** folder in Kiro or load `WriteWitness.code-workspace` t
 | `make validate` | Run Go tests, vet, race detection, TypeScript, bundling, the reader test and the embedded database suite. |
 | `make proposals` | Submit an MCP proposal twice, try a changed body and check the pending status. |
 | `make policy` | Inspect all 16 policy decisions without submitting a proposal. |
+| `make db-check` | Run a fresh Compose test if the local engine is reachable. Otherwise run the isolated PostgreSQL guest. |
 | `make db-isolated` | Run PostgreSQL 17.12 in a disposable Linux guest. Test live credentials, concurrent proposals, MCP restart and two independent operator decisions twice. |
 | `make db-test` | Exercise PostgreSQL privileges and feed observations from two fresh stores to the Go verifier. |
 | `make db-native` | Test four service logins on a temporary native PostgreSQL 17 cluster. |
@@ -29,21 +30,23 @@ To explore the report, start with **Public note**, switch to **Internal note**, 
 
 ## Exercise the proposal workflow
 
-Run `make db-isolated` for the full integration check. It requires Python 3, curl, Node, npm and Go. The first run downloads pinned artifacts for a small local Linux guest. See [database notes](db/README.md) for the network, storage and credential boundaries. The guest runs the real Linux PostgreSQL server and compiled Go gateway without a Docker socket. Its database is discarded after each run.
+Use `make db-check` for a local database check. Run `make db-isolated` for the full CLI and restart integration check. It requires Python 3, curl, Node, npm and Go. The first run downloads pinned artifacts for a small local Linux guest. See [database notes](db/README.md) for the network, storage and credential boundaries. The guest runs the real Linux PostgreSQL server and compiled Go gateway without a Docker socket. Its database is discarded after each run.
 
 The launcher supplies the agent identity and slot. Only operator sessions can inspect the private snapshot and submit a decision. The test launcher runs `ww review HANDLE` and then two competing commands, `ww decide HANDLE 1 approve` and `ww decide HANDLE 1 reject`. These commands require the temporary local socket and distinct reviewer credentials. Approval records a short-lived grant. The default proposal profile can report status. Only an explicitly enrolled test executor can dispatch after approval.
 
-## Work in Kiro
+## Development workflow
 
-1. [Requirements](.kiro/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
-2. [Design](.kiro/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
-3. [Tasks](.kiro/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-07 are complete. Resume at **WW-08** for independent target observations.
+Each change follows three steps. Define the expected behavior, document the design, then implement and test a task. See the [product scope](docs/engineering/product.md), [repository conventions](docs/engineering/structure.md) and [technology choices](docs/engineering/tech.md).
+
+1. [Requirements](docs/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
+2. [Design](docs/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
+3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-07 are complete. Resume at **WW-08** for independent target observations.
 
 The [validation record](docs/validation.md) distinguishes tested behavior and planned work. [Original estimates](docs/backlog.csv) and [evaluation protocol](docs/evaluation.md) are planning references. The task checkboxes are authoritative for implementation progress.
 
 ## Test and sync a change
 
-1. Start a feature branch from an up-to-date `main`. Run `make validate db-config` and `git diff --check`. For database changes also run `make db-isolated` or `make db-smoke`.
+1. Start a feature branch from an up-to-date `main`. Run `make validate` and `git diff --check`. For database changes also run `make db-check`. Use `make db-config` to validate the Compose configuration.
 2. Commit the tested files and push the branch with `git push -u origin HEAD`. Find the run for the same commit with `gh run list --commit "$(git rev-parse HEAD)"`. Use `gh run watch RUN_ID --exit-status` to check its result.
 3. After Verify passes, fast-forward `main` to that commit, push and verify the main run. If the branches diverge, integrate the new work and repeat the tests before updating main.
 

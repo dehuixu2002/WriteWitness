@@ -1,7 +1,3 @@
----
-inclusion: always
----
-
 # Repository conventions
 
 - `cmd/ww` owns the CLI. `internal/lab` owns the controlled process harness. `internal/verify` owns input checks and deterministic verdicts. Keep benchmark truth out of the latter.

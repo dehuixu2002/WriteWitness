@@ -14,6 +14,7 @@ The journal and ticket databases have separate access rules. One active run limi
 
 | Command | Needs | What it exercises |
 |---|---|---|
+| `make db-check` | Dependencies for the selected runner below | Local Compose when available, otherwise the Linux guest |
 | `make db-test` | Go, Node and npm | PGlite database privileges, rollback tests, isolated ticket stores and the compiled Go checker |
 | `make db-config` | Docker Compose v2 | Compose file interpolation and syntax |
 | `make db-isolated` | Node, Go, Python 3, curl | Two real PostgreSQL 17.12 clusters, distinct logins, persistence and competing CLI approvals and a 32-session dispatch race in a Linux guest |
@@ -27,6 +28,12 @@ The native launcher looks in `.local/toolchain/pgsql/bin` and then PATH. It crea
 Five NOLOGIN group roles have distinct privileges. For live checks the launcher provisions four service logins and two reviewer logins with independent credentials. Each connection must succeed for its own database. A failed connection to another database counts as an expected denial only when the server reports the database privilege error. No service needs the bootstrap identity. Role-switching tests exercise table and view controls inside transactions that roll back.
 
 The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. One immutable dispatch claim spends the grant and the task quota. Its transaction advances a per-run cursor and records the event. Target closure, recovery and production identities remain separate work. The MCP demo still uses the process fixture.
+
+## When the Docker socket is unavailable
+
+Run `docker context show` and `docker info` from your own terminal. If the client works there but a managed session reports permission denied, use `make db-check` in the managed session. On a Mac where both fail, check that Docker Desktop is running and the selected context points to the intended local engine. Do not loosen socket permissions. A successful `make db-config` checks configuration only.
+
+The selector requires a local Unix socket, Compose and a responding engine. It avoids remote endpoints. When a preflight check fails it prints the reason and selects `db-isolated`. The first guest run needs downloads. Once a runner starts, any failure propagates to Make. CI always runs `make db-smoke` twice against distinct fresh volumes, so the alternative cannot mask a broken container setup.
 
 ## Local isolated test
 

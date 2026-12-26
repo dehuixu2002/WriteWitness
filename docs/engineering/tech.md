@@ -1,7 +1,3 @@
----
-inclusion: always
----
-
 # Technology
 
 Use the official MCP Go SDK with stdio for the local lab. Keep domain decisions pure and independent of SDK types. Use PostgreSQL 17 for the subsequent persistent boundary, React and TypeScript for browser presentation, and Python only for optional offline analysis. Prefer a modular monolith.

@@ -23,6 +23,7 @@ help:
 	@echo "make dev        Refresh the report and serve the reader on loopback"
 	@echo "make validate   Run Go, race, browser report and embedded database checks"
 	@echo "make db-test    Test storage permissions and the Go verifier with PGlite"
+	@echo "make db-check     Select local Compose or the isolated PostgreSQL guest"
 	@echo "make db-isolated  Test real PostgreSQL twice in a local WebAssembly guest"
 	@echo "make proposals    Exercise pending proposals over MCP stdio"
 	@echo "make policy       List all hypothetical policy decisions"
@@ -59,6 +60,7 @@ dev: demo web/node_modules/.installed
 	npm --prefix web run dev
 
 validate: test race web-build db-test
+	sh db/test-select-runner.sh
 
 db/node_modules/.installed: db/package.json db/package-lock.json
 	npm --prefix db ci --ignore-scripts --no-audit --no-fund
@@ -73,6 +75,10 @@ db-native:
 
 db-config:
 	docker compose --env-file .env.example config --quiet
+
+.PHONY: db-check
+db-check:
+	@runner=$$(sh db/select-runner.sh) && $(MAKE) "$$runner"
 
 .PHONY: db-smoke
 db-smoke:
