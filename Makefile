@@ -16,6 +16,7 @@ export npm_config_cache := $(LOCAL)/npm
 
 .PHONY: help build test race demo web-build dev validate db-config
 help:
+	@echo "make walkthrough  Exercise review, MCP writes and PostgreSQL readback"
 	@echo "make demo       Run nine synthetic MCP experiments and refresh the report"
 	@echo "make test       Verify modules, run integration tests and vet Go code"
 	@echo "make race       Run the Go race detector"
@@ -61,6 +62,7 @@ dev: demo web/node_modules/.installed
 
 validate: test race web-build db-test
 	sh db/test-select-runner.sh
+	node --test scripts/walkthrough.test.mjs
 
 db/node_modules/.installed: db/package.json db/package-lock.json
 	npm --prefix db ci --ignore-scripts --no-audit --no-fund
@@ -75,6 +77,14 @@ db-native:
 
 db-config:
 	docker compose --env-file .env.example config --quiet
+
+.PHONY: walkthrough
+walkthrough:
+	@set -eu; mkdir -p .local; log=$$(mktemp .local/walkthrough.XXXXXX); \
+	trap 'rm -f "$$log"' EXIT; \
+	runner=$$(sh db/select-runner.sh); \
+	if ! $(MAKE) "$$runner" >"$$log" 2>&1; then tail -n 45 "$$log" >&2; exit 1; fi; \
+	node scripts/walkthrough.mjs "$$log"
 
 .PHONY: db-check
 db-check:

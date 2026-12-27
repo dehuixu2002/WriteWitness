@@ -1,4 +1,4 @@
-# Starter validation · 2026-12-26
+# WriteWitness validation · 2026-12-27
 
 The following checks were run locally on Apple Silicon macOS with Go 1.27.5, MCP Go SDK v1.9.1 and Node 25.2.1. The GitHub workflow targets Linux and Node 24. The [first hosted run](https://github.com/dehuixu2002/WriteWitness/actions/runs/52020996736) passed on commit `534294c`.
 
@@ -9,7 +9,7 @@ The envelope freezes operation `demo-op`, ticket `T-42`, body `Reviewed`, visibi
 - `TestBlindPairAndNegativeControls` compares the masked inputs byte for byte, freezes decisions, then loads four labels. A checker that accepts a matching ticket ID falsely confirms a public note. An unconditional abstainer misses the fully observed internal note.
 - `TestMatrix` exercises C01–C12 in [the case matrix](../bench/verification-matrix.csv) and additional partial or inconsistent views. `TestLateCommit` covers an open empty read followed by an effect and closure.
 - The malformed-envelope and observation tests cover size, duplicate and unexpected keys, absent required values, nulls, substituted approval and trailing data.
-- [The original nine prototype scenarios](../bench/prototype-parity.csv) define comparison targets. Their empty result columns are intentional. Restart, expiration and durable parity remain unmeasured.
+- [The original nine prototype scenarios](../bench/prototype-parity.csv) define comparison targets. The WW-09 walkthrough below supplies the observed results.
 
 ## WW-02 · Real transport, synthetic business effects
 
@@ -82,10 +82,33 @@ The adapter uses a fixed version and a disposable ticket database. The test meas
 
 Twelve cases included at least one successful INSERT. A control that confirms any such success would confirm six contradictions and five unresolved histories. The restricted reader confirmed only the exact case. These deliberately chosen examples measure contract behavior, not a production error rate.
 
-Two independent sessions exercised both row-lock orders. An append in progress blocked the seal. A seal in progress blocked a writer, whose retry after closure failed with SQLSTATE 44000. Switching runs with the same operation handle made the old read unavailable. In the dispatch suite, independent evidence confirmed a committed note despite a lost target reply. A lost database acknowledgement without a send or seal stayed UNKNOWN. The integration assertions do not yet persist verdicts back to the journal.
+Two independent sessions exercised both row-lock orders. An append in progress blocked the seal. A seal in progress blocked a writer, whose retry after closure failed with SQLSTATE 44000. Switching runs with the same operation handle made the old read unavailable. In the dispatch suite, independent evidence confirmed a committed note despite a lost target reply. A lost database acknowledgement without a send or seal stayed UNKNOWN. WW-08 inspected the result in memory. WW-09 records the first observation for each claimed operation.
+
+## WW-09 · CLI walkthrough
+
+Use `make walkthrough` to run the disposable PostgreSQL suite and save `artifacts/walkthrough.json`. Every row contains an operation ID, scenario name, post-review attempt count, simulated reply, outcome, reason and two test-only counts. The file excludes notes, credentials, reviewer identity and database logs. On the isolated runner both fresh clusters must agree apart from their generated IDs.
+
+Per cluster, the 16 scenarios made 63 post-review requests including intentional rejections, 11 MCP target calls and 10 physical note inserts. The controller ran one window at a time. The supervisor performed a scripted, versioned review through a dedicated login. The proposal and target subprocesses each received only their own credentials. No external ticket service or model was called.
+
+| Experiment | Per-cluster result |
+|---|---|
+| `exact` and `alternate` | Both confirmed. The second used T-17, body `Checked` and baseline 12. An unregistered profile or wrong baseline cannot be approved. |
+| `public` and `mismatch` | Two accepted responses led to two proven conflicts, one for visibility and one for the body. |
+| `masked-internal` and `masked-public` | Two accepted replies. Both stayed UNKNOWN because visibility was withheld. |
+| `before` and `after` | Both UNKNOWN with no observer. The grader counted zero and one physical effect. |
+| `dropped` and `refused` | A closed exact record confirmed a lost reply. A closed empty set established NO_EFFECT after an error. |
+| `race` and `restart` | 32 concurrent service calls and one repeat produced a single target call. A new MCP process read a saved outcome in the separate restart test. |
+| `changed`, `wrong` and `expired` | Substitutions left both grants unused. Expiration projected EXPIRED. No target calls. |
+| `denied` | The proposal stayed DENIED with zero calls. Its independent read changed from UNKNOWN to NO_EFFECT only after the fixture sealed the empty window. |
+
+The journal held 12 claims with 12 initial observations (5 CONFIRMED, 2 CONFLICT, 4 UNKNOWN, 1 NO_EFFECT). All 12 retained the same status, call count and effect count after an explicit repeat. The separate denied-window read had no dispatch claim and created no journal observation. The race here shares a serialized gateway connection. WW-07 separately exercises 32 independent PostgreSQL sessions. The restart case reads a completed operation. Recovery of an unfinished claim remains untested.
+
+An accept-every-receipt control would mark all eight `accepted` replies successful. Four were independently confirmed, two contradicted the approval and two lacked visibility. These deliberately selected cases measure the control's behavior on this suite. The two unresolved cases cannot be labeled incorrect writes. The [prototype comparison](../bench/prototype-parity.csv) covers all nine inherited scenarios. Its expiry row deliberately distinguishes an old approval flag from the projected product state.
+
+The **separate** `TestTargetReadback` matrix grew from 14 to 16 cases. Before the fix, a second known empty body hid an earlier visibility conflict or collateral change. Both new tests returned `wrong_body`. After the fix both match the first contradiction by change ID. SQL NULL still means missing evidence. An observed empty string contradicts the approved body. The suite checks both input orders in Go. Of the 14 cases with successful inserts, 13 lack support for confirmation (8 contradictions and 5 unresolved cases).
 
 ## Reproduction
 
 - `make validate db-config` passed, including Go module verification, vet, the race detector, six embedded SQL checks, TypeScript and the offline reader.
-- `make db-isolated` passed both live cluster runs with the current Go binaries.
+- `make db-isolated` passed both live cluster runs. `make walkthrough` also checked cross-run parity and wrote the JSON report.
 - `go test -count=6 ./internal/proposal ./internal/lab ./internal/policy` passed on the host.

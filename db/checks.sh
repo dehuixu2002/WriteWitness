@@ -140,3 +140,24 @@ if [ -x "$test_binary" ]; then
     "SELECT last_seq FROM journal.streams WHERE run_id='ww07';"
   echo "PASS: 32 independent claimants, one dispatch, four atomic claim events"
 fi
+
+# Only the isolated guest and the disposable Compose lab ship the CLI.
+cli=${WW_CLI:-../bin/ww}
+if [ -n "${WW_CLI:-}" ] || [ -x ../bin/proposal.test ]; then
+  test -x "$cli"
+  owner ww_journal <<'SQL'
+INSERT INTO journal.write_profiles VALUES ('verifier.alt','T-17','internal','Checked',12);
+SQL
+  report=$(env -i PATH="$PATH" LC_ALL=C WW_DISPOSABLE=yes PGHOST="$PGHOST" PGPASSWORD="$gateway_key" \
+    WW_TEST_REVIEW="$a_key" WW_TEST_CONTROL="$control_key" WW_TEST_OBSERVER="$observer_key" \
+    WW_TEST_WRITER="$fixture_key" WW_TEST_GRADER="$grader_key" "$cli" walkthrough)
+  assert_query "$owner_key" ww_owner ww_journal '12|12|12' \
+    "SELECT count(*),count(DISTINCT handle),count(DISTINCT grant_id)
+     FROM journal.dispatch_claims WHERE run_id<>'ww07';"
+  assert_query "$owner_key" ww_owner ww_journal '12|5|2|4|1' \
+    "SELECT count(*),count(*) FILTER (WHERE verdict='CONFIRMED'),
+      count(*) FILTER (WHERE verdict='CONFLICT'),count(*) FILTER (WHERE verdict='UNKNOWN'),
+      count(*) FILTER (WHERE verdict='NO_EFFECT') FROM journal.observations;"
+  printf 'WW_WALK %s\n' "$report"
+  echo "PASS: 16 CLI scenarios with scripted review and repeat checks"
+fi

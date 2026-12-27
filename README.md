@@ -4,7 +4,7 @@
 
 **Did the tool write exactly what the user approved?** WriteWitness is a local regression lab for that question. It uses a scripted MCP client, a Go gateway, a synthetic ticket service, and a React report. No provider key, real ticket or paid model is involved.
 
-The approved action adds one internal note to ticket T-42. One experiment returns a successful tool response after creating a public note. The verifier returns **CONFLICT**. Hide visibility in both worlds and it must return **UNKNOWN** in both. When the target closes an empty change set, the verifier can instead return **NO_EFFECT**.
+The default action adds one internal note to ticket T-42. One experiment returns a successful tool response after creating a public note. The verifier returns **CONFLICT**. Hide visibility in both worlds and it must return **UNKNOWN** in both. When the target closes an empty change set, the verifier can instead return **NO_EFFECT**.
 
 ## Run locally
 
@@ -12,6 +12,7 @@ Open the **WriteWitness** folder in your editor. The included `WriteWitness.code
 
 | Command | Result |
 |---|---|
+| `make walkthrough` | Run 16 scripted review and write scenarios on disposable PostgreSQL. Save `artifacts/walkthrough.json`. |
 | `make demo` | Build the CLI and refresh `web/src/report.json` from nine scenarios. |
 | `bin/ww check < bench/visibility/inputs/input-04.json` | Print a JSON verdict with reason `wrong_visibility`. |
 | `make dev` | Run the experiment and serve the report on [localhost](http://127.0.0.1:5173). Stop with Ctrl+C. |
@@ -28,6 +29,20 @@ Open the **WriteWitness** folder in your editor. The included `WriteWitness.code
 
 To explore the report, start with **Public note**, switch to **Internal note**, then compare **Hidden visibility · A** with **B**. Expand **Reveal test-only evidence** on each. The grader sees a difference that the verifier cannot use. Try **Missing reply** and **Interrupted write · B** next. In the first run an independent projection was available before the process exited.
 
+## Follow a write from approval to readback
+
+Run `make walkthrough` from the repository root. It uses local Docker Compose when available and otherwise runs the [isolated Linux guest](db/README.md#local-isolated-test). Allow a few minutes for the guest. Each run creates temporary credentials and databases. The table shows one run after checking that any repeated runs agree. The JSON file keeps every run with its own operation IDs.
+
+| Scenario | What to look for |
+|---|---|
+| `exact` and `public` | Both return `accepted`. Independent readback confirms the internal note and flags the public one. |
+| `before` and `after` | Both return `UNKNOWN` without an observer. The test grader counts zero and one row respectively. |
+| `dropped` | A lost reply still permits confirmation when the closed target proves the exact change. |
+| `race` | 32 submissions and one repeat result in one target call and one note. |
+| `denied` | The decision stays `DENIED`. Only the separately sealed empty target supports `NO_EFFECT`. |
+
+The reviewer is scripted and uses a separate database login. The supervisor checks the original card and records an explicit versioned decision. The target runs in an MCP subprocess. Only the independent observer provides verification evidence. The grader counts physical effects after the verdict. See [all nine prototype comparisons](bench/prototype-parity.csv) and the [validation record](docs/validation.md#ww-09--cli-walkthrough).
+
 ## Exercise the proposal workflow
 
 Use `make db-check` for a local database check. Run `make db-isolated` for the full CLI and restart integration check. It requires Python 3, curl, Node, npm and Go. The first run downloads pinned artifacts for a small local Linux guest. See [database notes](db/README.md) for the network, storage and credential boundaries. The guest runs the real Linux PostgreSQL server and compiled Go gateway without a Docker socket. Its database is discarded after each run.
@@ -36,7 +51,7 @@ The launcher supplies the agent identity and slot. Only operator sessions can in
 
 ## Verify the target state
 
-Run `make db-check` and look for `TestTargetReadback`. It compares 14 controlled outcomes with expected verdicts and reasons. The observer cannot see grader records. The target closes an operation by preventing further changes under its run and handle.
+Run `make db-check` and look for `TestTargetReadback`. It compares 16 controlled outcomes with expected verdicts and reasons. The observer cannot see grader records. The target closes an operation by preventing further changes under its run and handle.
 
 | Observed evidence | Verdict |
 |---|---|
@@ -53,7 +68,7 @@ Each change follows three steps. Define the expected behavior, document the desi
 
 1. [Requirements](docs/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
 2. [Design](docs/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
-3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-08 are complete. Resume at **WW-09** to connect the CLI workflow.
+3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-09 are complete. Next is **WW-10**, which adds event replay.
 
 The [validation record](docs/validation.md) distinguishes tested behavior and planned work. [Original estimates](docs/backlog.csv) and [evaluation protocol](docs/evaluation.md) are planning references. The task checkboxes are authoritative for implementation progress.
 
@@ -68,7 +83,7 @@ The [validation record](docs/validation.md) distinguishes tested behavior and pl
 - `cmd/ww` runs the verifier, policy simulation, scoped proposals and operator commands. `ww check` exits 0 for every valid verdict and 2 for invalid input. A zero exit code does not mean the write was confirmed.
 - `internal/verify` evaluates only the normalized contract. Supply evidence on stdin. The checker never opens the answer key.
 - `internal/lab` negotiates two real MCP stdio links with a synthetic target. The harness collects a redacted summary of each winning call. Test-only facts are joined after the decision. A shared OS identity and trusted fixture limit the isolation claim.
-- `web` is a read-only viewer of a generated snapshot. It cannot approve or replay a request. `db` contains the storage boundary. An integration test feeds projected rows to `ww check`. The demo still uses the in-memory fixture.
-- The nine-case transport demo coalesces calls inside one process. Its behavior is independent of the persistent proposal and review test. The PostgreSQL integration suite follows a one-use claim with an independent read of the synthetic target. The CLI still lacks a combined workflow. Restart recovery and a browser console remain open work.
+- `web` is a read-only viewer of a generated snapshot. It cannot approve or replay a request. `db` contains the storage boundary. An integration test feeds projected rows to `ww check`. The nine-case web report uses the in-memory fixture.
+- The PostgreSQL walkthrough persists one observation for each claimed operation. Repeated requests return the saved status. A restarted process can read that status. Recovery of unfinished claims and the interactive review console remain open work.
 
 No project command connects to a live MCP target or submits user data to a model. The generated report and fixtures contain synthetic data only.

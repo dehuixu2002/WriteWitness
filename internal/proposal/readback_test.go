@@ -91,6 +91,8 @@ func TestTargetReadback(t *testing.T) {
 		{"masked-public", []effect{public}, true, true, false, verify.Unknown, "missing_visibility"},
 		{"empty-body", []effect{{"note.created", "T-42", "internal", ""}}, true, false, false, verify.Conflict, "wrong_body"},
 		{"missing-body", []effect{{"note.created", "T-42", "internal", nil}}, true, false, false, verify.Unknown, "missing_body"},
+		{"public-before-empty", []effect{public, {"note.created", "T-42", "internal", ""}}, true, false, false, verify.Conflict, "wrong_visibility"},
+		{"collateral-before-empty", []effect{{"status.changed", "T-42", "internal", nil}, {"note.created", "T-42", "internal", ""}}, true, false, false, verify.Conflict, "collateral_change"},
 	}
 	attempted, unsupported := 0, 0
 	for _, tc := range cases {

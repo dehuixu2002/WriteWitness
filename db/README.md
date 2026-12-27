@@ -4,7 +4,7 @@ The journal and ticket databases have separate access rules. One active run limi
 
 | Group role | Allowed surface | Required denial |
 |---|---|---|
-| ww_gateway | Read and insert identities in ww_journal | No connection to ww_ticket |
+| ww_gateway | Create proposals, inspect status, claim and record initial observations through restricted journal functions | No connection to ww_ticket |
 | ww_fixture | Append changes and seal the active operation | No reads of raw changes or inserts into a foreign run |
 | ww_controller | Start a fresh operation with a generated run ID | No raw facts, journal connection or choice of an old run ID |
 | ww_observer | Read projected changes for the active operation | No mask changes, raw facts or writes |
@@ -15,6 +15,7 @@ The journal and ticket databases have separate access rules. One active run limi
 
 | Command | Needs | What it exercises |
 |---|---|---|
+| `make walkthrough` | Same runner as `make db-check` plus Node | 16 synthetic workflows and a private JSON report |
 | `make db-check` | Dependencies for the selected runner below | Local Compose when available, otherwise the Linux guest |
 | `make db-test` | Go, Node and npm | PGlite database privileges, rollback tests, isolated ticket stores and the compiled Go checker |
 | `make db-config` | Docker Compose v2 | Compose file interpolation and syntax |
@@ -28,11 +29,11 @@ The native launcher looks in `.local/toolchain/pgsql/bin` and then PATH. It crea
 
 Six NOLOGIN group roles have distinct privileges. For live checks the launcher provisions four service logins, one controller and two reviewer logins with independent credentials. Each connection must succeed for its own database. A failed connection to another database counts as an expected denial only when the server reports the database privilege error. No service needs the bootstrap identity. Role-switching tests exercise table and view controls inside transactions that roll back.
 
-The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. One immutable dispatch claim spends the grant and the task quota. Its transaction advances a per-run cursor and records the event. Restart recovery and production identities remain separate work. The MCP demo still uses the process fixture.
+The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. One immutable dispatch claim spends the grant and the task quota. Its transaction advances a per-run cursor and records the event. Restart recovery and production identities remain separate work. The in-memory demo and PostgreSQL walkthrough have separate fixtures. The walkthrough records a first observation for each claim and appends a scoped event in the same transaction. Repeated or unbound observations cannot replace it. Only the database owner registers approval profiles. The walkthrough adds one synthetic alternate profile to the disposable journal.
 
 ## Readback and finality
 
-Both `db-smoke` and `db-isolated` run `TestTargetReadback` with distinct PostgreSQL logins. A controller calls `lab_api.start_window` and the read-only observer captures an open, empty version-7 baseline. The trusted fixture may append zero or more effects and call `lab_api.seal_window`. Updating the same row orders sealing and appending. A stale scope or late append fails with SQLSTATE 44000.
+Both `db-smoke` and `db-isolated` run `TestTargetReadback` with distinct PostgreSQL logins. A controller calls `lab_api.start_window` and the read-only observer captures an open, empty baseline (version 7 by default and 12 in the alternate walkthrough). The trusted fixture may append zero or more effects and call `lab_api.seal_window`. Updating the same row orders sealing and appending. A stale scope or late append fails with SQLSTATE 44000.
 
 The observer reads the header and changes in a single statement. The empty side of a left join is meaningful only when the matching header exists. Two rows already contradict this one-note contract, so the reader fetches at most two and checks the total count. It never filters by expected ticket or body. The controller can advance the active scope, in which case old readers lose access. This lab does not model a target with no authoritative seal.
 

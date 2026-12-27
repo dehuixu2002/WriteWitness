@@ -17,7 +17,8 @@ expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT * FROM journ
 expect_sql_denied "$a_key" review_a ww_journal "UPDATE journal.proposals SET payload=payload;"
 expect_sql_denied "$a_key" review_a ww_journal "SELECT * FROM journal.decisions;"
 echo "PASS: separate reviewer logins and restricted gateway"
-if [ ! -x ../bin/ww ]; then return 0; fi
+# The guest's proposal test creates the pending card used below.
+if [ ! -x ../bin/proposal.test ] || [ ! -x ../bin/ww ]; then return 0; fi
 
 op=$(echo "SELECT handle FROM journal.proposals WHERE workspace='demo';" | owner ww_journal)
 review_cli() {

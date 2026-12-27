@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"writewitness.local/ww/internal/verify"
 )
 
 func TestPendingStdio(t *testing.T) {
@@ -50,6 +51,35 @@ func TestPendingRejectsUntrustedFields(t *testing.T) {
 		raw, _ := json.Marshal(res)
 		if strings.Contains(string(raw), "Reviewed") {
 			t.Fatal("private body in error")
+		}
+	}
+}
+
+func TestPendingAlternateProfile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess test")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	c := verify.LabContract()
+	c.Approval.Ticket, c.Approval.Body, c.Version = "T-17", "Checked", 12
+	e := demoIdentity()
+	e.TargetVersion, e.Verifier = 12, "verifier.alt"
+	client, err := connectProposals(ctx, launch{Enrollment: e, Contract: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, tc := range []struct {
+		ticket, visibility string
+		reject             bool
+	}{
+		{"T-42", "internal", true}, {"T-17", "public", true}, {"T-17", "internal", false},
+	} {
+		res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "propose_note",
+			Arguments: map[string]string{"ticket": tc.ticket, "visibility": tc.visibility, "body": c.Approval.Body}})
+		if err != nil || res == nil || res.IsError != tc.reject {
+			t.Fatalf("wrong MCP decision for %+v (%v)", tc, err)
 		}
 	}
 }

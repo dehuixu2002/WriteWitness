@@ -5,6 +5,17 @@ CREATE TABLE journal.policy_head (
 );
 INSERT INTO journal.policy_head VALUES (true, 7);
 
+-- Only the owner installs profiles. A verifier revision selects one exact
+-- immutable target contract, never a caller-provided authorization predicate.
+CREATE TABLE journal.write_profiles (
+    verifier text PRIMARY KEY,
+    ticket text NOT NULL CHECK (ticket ~ '^T-[0-9]{1,32}$' AND ticket<>'T-99'),
+    visibility text NOT NULL CHECK (visibility='internal'),
+    body text NOT NULL CHECK (octet_length(body) BETWEEN 1 AND 512),
+    baseline integer NOT NULL CHECK (baseline>0)
+);
+INSERT INTO journal.write_profiles VALUES ('verifier.v1','T-42','internal','Reviewed',7);
+
 CREATE TABLE journal.reviewers (
     login name NOT NULL,
     workspace text NOT NULL,
@@ -64,6 +75,7 @@ DECLARE
     at_time timestamptz;
     scope jsonb;
     fields jsonb;
+    profile journal.write_profiles%ROWTYPE;
 BEGIN
     IF expected IS DISTINCT FROM 1 OR choice IS NULL OR choice NOT IN ('approve','reject') THEN
         RETURN 'STALE';
@@ -82,11 +94,12 @@ BEGIN
         RETURN 'STALE';
     END IF;
     IF choice='approve' THEN
-        -- This first profile supports one exact T-42 change.
-        IF fields IS DISTINCT FROM '{"ticket":"T-42","visibility":"internal","body":"Reviewed"}'::jsonb
+        SELECT * INTO profile FROM journal.write_profiles WHERE verifier=scope->>'verifier' FOR SHARE;
+        IF NOT FOUND OR fields IS DISTINCT FROM jsonb_build_object('ticket',profile.ticket,
+             'visibility',profile.visibility,'body',profile.body)
            OR (scope @> jsonb_build_object('workspace',p.workspace,'task',p.task,'run',p.run_id,'slot',p.slot,
-             'role','assistant','route','ticket.add_note','targetVersion',7,'toolRevision','note.v1',
-             'verifier','verifier.v1','policyEpoch',7,'expiresAt',extract(epoch FROM p.expires_at)::bigint)) IS NOT TRUE
+             'role','assistant','route','ticket.add_note','targetVersion',profile.baseline,'toolRevision','note.v1',
+             'verifier',profile.verifier,'policyEpoch',current_epoch,'expiresAt',extract(epoch FROM p.expires_at)::bigint)) IS NOT TRUE
            OR coalesce(scope->>'subject','')='' THEN RETURN 'OUT_OF_SCOPE'; END IF;
         INSERT INTO journal.decisions VALUES(op,'APPROVED',session_user,reviewer.assignment,current_epoch,at_time,
           gen_random_uuid(),LEAST(at_time + interval '300 seconds',reviewer.expires_at,p.expires_at))

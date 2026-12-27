@@ -24,9 +24,40 @@ CREATE TABLE journal.events (
     PRIMARY KEY (workspace,run_id,seq)
 );
 
+-- First inspection only. Neither a duplicate request nor a second inspector
+-- can replace an existing verdict or return its grant to the available pool.
+CREATE TABLE journal.observations (
+    handle uuid PRIMARY KEY REFERENCES journal.dispatch_claims(handle),
+    verdict text NOT NULL CHECK (verdict IN ('CONFIRMED','CONFLICT','UNKNOWN','NO_EFFECT')),
+    reason text NOT NULL CHECK (reason ~ '^[a-z_]{1,48}$'),
+    recorded_at timestamptz NOT NULL
+);
+
+CREATE FUNCTION journal.record_observation(op uuid, enrolled bytea, outcome text, why text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    claim journal.dispatch_claims%ROWTYPE;
+    n bigint;
+    stamp timestamptz;
+BEGIN
+    SELECT c.* INTO claim FROM journal.dispatch_claims c JOIN journal.proposals p USING(handle)
+        WHERE c.handle=op AND p.binding=enrolled;
+    IF NOT FOUND THEN RETURN false; END IF;
+    stamp:=clock_timestamp();
+    INSERT INTO journal.observations VALUES(op,outcome,why,stamp) ON CONFLICT DO NOTHING;
+    IF NOT FOUND THEN RETURN false; END IF;
+    UPDATE journal.streams SET last_seq=last_seq+1
+        WHERE workspace=claim.workspace AND run_id=claim.run_id RETURNING last_seq INTO STRICT n;
+    INSERT INTO journal.events VALUES(claim.workspace,claim.run_id,n,op,'observed.'||outcome,stamp);
+    RETURN true;
+END $$;
+REVOKE ALL ON FUNCTION journal.record_observation(uuid,bytea,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION journal.record_observation(uuid,bytea,text,text) TO ww_gateway;
+
 CREATE OR REPLACE VIEW journal.proposal_status WITH (security_barrier=true) AS
-SELECT p.handle, CASE WHEN c.handle IS NOT NULL THEN 3 WHEN d.handle IS NULL THEN 1 ELSE 2 END AS version,
+SELECT p.handle, CASE WHEN o.handle IS NOT NULL THEN 4 WHEN c.handle IS NOT NULL THEN 3 WHEN d.handle IS NULL THEN 1 ELSE 2 END AS version,
     CASE
+        WHEN o.handle IS NOT NULL THEN o.verdict
         WHEN c.handle IS NOT NULL THEN 'DISPATCHING'
         WHEN d.decision='DENIED' THEN 'DENIED'
         WHEN p.expires_at<=clock_timestamp() THEN 'EXPIRED'
@@ -40,7 +71,8 @@ FROM journal.proposals p
 CROSS JOIN journal.policy_head h
 LEFT JOIN journal.decisions d USING(handle)
 LEFT JOIN journal.reviewers r ON r.assignment=d.assignment AND r.workspace=p.workspace AND r.login=d.reviewer
-LEFT JOIN journal.dispatch_claims c ON c.handle=p.handle;
+LEFT JOIN journal.dispatch_claims c ON c.handle=p.handle
+LEFT JOIN journal.observations o ON o.handle=p.handle;
 
 CREATE FUNCTION journal.claim_dispatch(op uuid, enrolled bytea)
 RETURNS bytea LANGUAGE plpgsql SECURITY DEFINER

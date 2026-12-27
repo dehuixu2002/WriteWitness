@@ -27,6 +27,22 @@ func LabApproval() Approval {
 	return Approval{Operation: "demo-op", Ticket: "T-42", Visibility: "internal", Body: "Reviewed", Count: 1, ForbidOtherChanges: true}
 }
 
+// Contract comes from the trusted launcher, never from the observed change.
+// Operation is the normalized ID after the observer has checked the real handle.
+type Contract struct {
+	Approval Approval `json:"approval"`
+	Version  int      `json:"version"`
+}
+
+func LabContract() Contract { return Contract{Approval: LabApproval(), Version: 7} }
+
+func (c Contract) Valid() bool {
+	a := c.Approval
+	return c.Version > 0 && c.Version <= 2147483647 && a.Operation != "" &&
+		a.Ticket != "" && a.Body != "" && (a.Visibility == "internal" || a.Visibility == "public") &&
+		a.Count == 1 && a.ForbidOtherChanges
+}
+
 type Baseline struct {
 	Version int `json:"version"`
 }
@@ -39,6 +55,13 @@ type Change struct {
 	Ticket     string `json:"ticket,omitempty"`
 	Body       string `json:"body,omitempty"`
 	Visibility string `json:"visibility,omitempty"`
+	// An empty SQL value is evidence. An absent field in a JSON projection is not.
+	knownEmptyBody bool
+}
+
+func (c *Change) ObserveBody(value string) {
+	c.Body = value
+	c.knownEmptyBody = value == ""
 }
 
 type Observation struct {
@@ -68,8 +91,12 @@ func uncertain(reason string) Result { return Result{Unknown, reason} }
 
 // Evaluate assumes the lab's trusted projection. It never opens files or sees a case ID.
 func Evaluate(input Input) (Result, error) {
+	return LabContract().Evaluate(input)
+}
+
+func (contract Contract) Evaluate(input Input) (Result, error) {
 	a, o := input.Authorization, input.Observation
-	if input.Schema != Schema || a != LabApproval() || input.Baseline.Version != 7 || o.RecordCount < 0 {
+	if input.Schema != Schema || !contract.Valid() || a != contract.Approval || input.Baseline.Version != contract.Version || o.RecordCount < 0 {
 		return Result{}, errors.New("unsupported lab contract")
 	}
 	if o.Source != "target.restricted_view" || o.Attribution != "target_stamped_operation" {
@@ -110,7 +137,8 @@ func Evaluate(input Input) (Result, error) {
 			{"ticket", c.Ticket, a.Ticket}, {"visibility", c.Visibility, a.Visibility}, {"body", c.Body, a.Body},
 		}
 		for _, f := range fields {
-			if f.got == "" || slices.Contains(o.Missing, f.name) {
+			knownEmpty := f.name == "body" && c.knownEmptyBody
+			if (f.got == "" && !knownEmpty) || slices.Contains(o.Missing, f.name) {
 				if missing == "" {
 					missing = "missing_" + f.name
 				}

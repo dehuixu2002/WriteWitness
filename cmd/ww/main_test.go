@@ -13,3 +13,15 @@ func TestInvalidInputDoesNotEcho(t *testing.T) {
 		t.Fatal("malformed input was not safely rejected")
 	}
 }
+
+func TestUsageAndDisposableGuard(t *testing.T) {
+	var out bytes.Buffer
+	err := run(nil, nil, &out)
+	if err == nil || !strings.Contains(err.Error(), "ww review HANDLE") || !strings.Contains(err.Error(), "ww decide HANDLE VERSION approve|reject") {
+		t.Fatal("missing reviewer commands")
+	}
+	t.Setenv("WW_DISPOSABLE", "")
+	if err := run([]string{"walkthrough"}, nil, &out); err == nil || out.Len() != 0 {
+		t.Fatal("walkthrough accepted without a launcher")
+	}
+}

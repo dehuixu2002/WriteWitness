@@ -185,3 +185,56 @@ func TestIncompleteObservationCannotProveAbsence(t *testing.T) {
 		t.Fatal("accepted a null array")
 	}
 }
+
+func TestObservedEmptyBodyFollowsChangeOrder(t *testing.T) {
+	v := input(t, "input-03.json")
+	first := v.Observation.Changes[0]
+	empty := first
+	empty.ID = "change-2"
+	empty.ObserveBody("")
+	v.Observation.Changes = []verify.Change{empty}
+	if got := verdict(t, v); got != (verify.Result{Verdict: verify.Conflict, Reason: "wrong_body"}) {
+		t.Fatal(got)
+	}
+	v.Observation.RecordCount = 2
+	for _, reason := range []string{"wrong_visibility", "collateral_change"} {
+		first.Visibility = "public"
+		if reason == "collateral_change" {
+			first.Kind = "status.changed"
+		}
+		for _, rows := range [][]verify.Change{{empty, first}, {first, empty}} {
+			v.Observation.Changes = rows
+			if got := verdict(t, v); got != (verify.Result{Verdict: verify.Conflict, Reason: reason}) {
+				t.Fatal(got)
+			}
+		}
+	}
+	// The SQL-only flag must not become caller-settable through the JSON decoder.
+	raw := strings.Replace(string(read(t, "inputs/input-03.json")), `"changeId":`, `"knownEmptyBody":true,"changeId":`, 1)
+	if _, err := verify.Decode(strings.NewReader(raw)); err == nil {
+		t.Fatal("accepted private observation field")
+	}
+}
+
+func TestAlternateContractIsExplicit(t *testing.T) {
+	v := input(t, "input-03.json")
+	c := verify.LabContract()
+	c.Approval.Ticket, c.Approval.Body, c.Version = "T-17", "Checked", 12
+	v.Authorization = c.Approval
+	v.Baseline.Version = c.Version
+	v.Observation.Changes[0].Ticket, v.Observation.Changes[0].Body = c.Approval.Ticket, c.Approval.Body
+	if got, err := c.Evaluate(v); err != nil || got.Verdict != verify.Confirmed {
+		t.Fatal(got, err)
+	}
+	if _, err := verify.Evaluate(v); err == nil {
+		t.Fatal("default checker accepted a caller-selected contract")
+	}
+	v.Baseline.Version--
+	if _, err := c.Evaluate(v); err == nil {
+		t.Fatal("accepted wrong baseline")
+	}
+	c.Approval.Count = 2
+	if c.Valid() {
+		t.Fatal("contract expanded write quota")
+	}
+}

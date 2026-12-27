@@ -9,7 +9,7 @@ CREATE TABLE target.active_scope (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     run_id uuid NOT NULL,
     operation_id text NOT NULL CHECK (octet_length(operation_id) BETWEEN 1 AND 128),
-    baseline_version integer NOT NULL DEFAULT 7,
+    baseline_version integer NOT NULL DEFAULT 7 CHECK (baseline_version>0),
     sealed boolean NOT NULL DEFAULT false,
     record_count bigint NOT NULL DEFAULT 0,
     mask_visibility boolean NOT NULL
@@ -27,16 +27,16 @@ CREATE TABLE target.changes (
 CREATE INDEX changes_by_operation ON target.changes (run_id, operation_id, change_id);
 
 -- The launcher cannot choose a prior run ID or reopen an existing window.
-CREATE FUNCTION lab_api.start_window(op text, masked boolean)
+CREATE FUNCTION lab_api.start_window(op text, masked boolean, expected_version integer DEFAULT 7)
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog, pg_temp AS $$
 DECLARE
     fresh uuid := gen_random_uuid();
 BEGIN
-    INSERT INTO target.active_scope(run_id, operation_id, mask_visibility)
-    VALUES (fresh, op, masked)
+    INSERT INTO target.active_scope(run_id, operation_id, mask_visibility, baseline_version)
+    VALUES (fresh, op, masked, expected_version)
     ON CONFLICT (singleton) DO UPDATE SET
         run_id=fresh, operation_id=op, mask_visibility=masked,
-        baseline_version=7, sealed=false, record_count=0;
+        baseline_version=expected_version, sealed=false, record_count=0;
     RETURN fresh;
 END $$;
 
@@ -63,10 +63,10 @@ BEGIN
         WHERE run_id=run AND operation_id=op AND NOT sealed;
     RETURN FOUND;
 END $$;
-REVOKE ALL ON FUNCTION lab_api.start_window(text,boolean), lab_api.seal_window(uuid,text),
+REVOKE ALL ON FUNCTION lab_api.start_window(text,boolean,integer), lab_api.seal_window(uuid,text),
     target.stamp_change() FROM PUBLIC;
 GRANT USAGE ON SCHEMA lab_api TO ww_controller;
-GRANT EXECUTE ON FUNCTION lab_api.start_window(text,boolean) TO ww_controller;
+GRANT EXECUTE ON FUNCTION lab_api.start_window(text,boolean,integer) TO ww_controller;
 GRANT EXECUTE ON FUNCTION lab_api.seal_window(uuid,text) TO ww_fixture;
 
 CREATE VIEW lab_api.observed_window WITH (security_barrier=true) AS

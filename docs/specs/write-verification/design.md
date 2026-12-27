@@ -24,10 +24,10 @@ flowchart TD
 |---|---|---|
 | `cmd/ww` | CLI input, output, exit status and child startup | No arbitrary command or remote URL |
 | `internal/verify` | Typed observation contract, bounded decoder, pure verdicts | No I/O inside the decision function or access to grading labels |
-| `internal/lab` | Spawn pinned self, check capability discovery, dispatch once per process, simulate evidence loss | No durable identity or persistent grant |
+| `internal/lab` | Spawn pinned subprocesses, check tools and run synthetic faults | No authority to issue real tickets |
 | `bench` | Synthetic evidence, reference labels and parity tables | No live credentials |
 | `web` | Show recorded outcomes and their evidence boundaries | No approval or replay endpoint |
-| `db` | PostgreSQL schema and role tests | No current runtime dependency |
+| `db` | PostgreSQL journal, target and role tests | No external service credentials |
 
 `ww check` accepts exactly one `ww.verifier-input.v1` envelope on stdin. Use exit 0 for a valid determination, including UNKNOWN or CONFLICT, and exit 2 for invalid input. A later CI comparison command will return 1 for a regression. The normalized input carries the signed-off expectation, a baseline version and a projection. In the transport experiment the gateway supplies the expectation independently. The observation never supplies the grant.
 
@@ -84,6 +84,16 @@ The controller starts a fresh synthetic version-7 window for one operation. Only
 
 Capture the open, empty baseline before dispatch. Inspect from a separate observer connection with a new statement snapshot that joins the header to changes across the full scope, including wrong tickets and collateral mutations. Fetch at most two changes because a second is already a contradiction. Bind run and operation before mapping the actual handle to the fixed verifier profile. Local change IDs are stable within the run. Missing access or a scope mismatch gives UNKNOWN. A receipt cannot set the seal. This synthetic barrier is an explicit target capability.
 
+## WW-09 · CLI walkthrough
+
+The trusted supervisor starts six separate database sessions. Its scripted reviewer reads the immutable snapshot and uses the same versioned decision functions as `ww review` and `ww decide`. Four cases (exact, restart, denied and alternate) submit the proposal over MCP stdio. Other cases exercise the same Go service directly. The agent-facing tools accept no verdict, fault selection or approval.
+
+The trusted launcher binds the ticket, expected body, visibility and version to a one-note contract. The default remains `T-42`, `Reviewed`, internal, version 7. Only the lab owner installs additional revision-specific profiles. The second fixture uses `T-17`, `Checked` and version 12. Policy denies public writes and the control ticket `T-99`. The database checks the profile at approval. The gateway checks the frozen arguments again before committing its claim. A mismatched baseline prevents capture.
+
+Every target call goes through a separate MCP `add_note` subprocess. The child receives its fixture login and run binding through a private descriptor. Each run has an immutable baseline and a fresh ID. The insert trigger checks that the run and operation still own the active window. A target may exit after committing the change but before sending a receipt. A fresh proposal process reads the saved outcome in the restart case.
+
+After dispatch the gateway records one bounded initial observation for a claimed handle and advances its event stream in the same transaction. A repeated execution sees the recorded status, including UNKNOWN. After a decision the harness compares target calls and grader counts before and after a repeat. A declined proposal has no claim or journal observation. The test separately closes and reads the target window to verify absence. Crash recovery, re-observation and a full replay projection are later milestones.
+
 ## Future persistent path
 
 ```mermaid
@@ -112,4 +122,4 @@ The target's closure barrier must serialize future changes with finality. The ob
 
 Run the reference pair, duplicate page, open/closed absence, malformed input and substitution tests before changing transports. Run integration tests in subprocesses with fixed synthetic inputs, a deadline and no API credentials. Reject extra output on protocol stdout. Store only bounded counts, reason codes, protocol identifiers and synthetic evidence in the UI report. Keep the disclosure of full test truth downstream of the decision. Add database process-kill and browser-staleness tests only when those components exist.
 
-Release evaluation follows `docs/evaluation.md`. Run no external actions in tests. The approval UI, persistent target integration, authenticated HTTP, policy engine, model evaluations and hosted release remain future work.
+Release evaluation follows `docs/evaluation.md`. Run no external actions in tests. The approval UI, external target integrations, authenticated HTTP, model evaluations and hosted release remain future work.

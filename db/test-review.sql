@@ -7,14 +7,14 @@ INSERT INTO journal.proposals(workspace,run_id,task,slot,handle,binding,payload,
 SELECT 'demo','run','task','slot-'||i,
        ('00000000-0000-4000-8000-00000000000'||i)::uuid,
        convert_to(jsonb_build_object('workspace','demo','run','run','task','task','slot','slot-'||i,
-         'role','assistant','subject','alice','route','ticket.add_note','targetVersion',7,
-         'toolRevision','note.v1','verifier','verifier.v1','policyEpoch',7,
+         'role','assistant','subject','alice','route','ticket.add_note','targetVersion',CASE WHEN i=8 THEN 12 ELSE 7 END,
+         'toolRevision','note.v1','verifier',CASE WHEN i=7 THEN 'not.registered' ELSE 'verifier.v1' END,'policyEpoch',7,
          'expiresAt',extract(epoch FROM deadline)::bigint)::text,'UTF8'),
        convert_to(jsonb_build_object('ticket','T-42','visibility','internal',
          'body',CASE WHEN i=5 THEN 'Reviewed ' ELSE 'Reviewed' END)::text,'UTF8'),deadline
 FROM (SELECT i,date_trunc('second',clock_timestamp())+
       CASE WHEN i=3 THEN interval '-1 second' ELSE interval '10 minutes' END AS deadline
-      FROM generate_series(1,6) AS i) examples;
+      FROM generate_series(1,8) AS i) examples;
 
 SET LOCAL ROLE ww_reviewer;
 DO $$
@@ -34,6 +34,14 @@ BEGIN
     END IF;
     IF journal.decide('00000000-0000-4000-8000-000000000005',1,'approve')<>'OUT_OF_SCOPE' THEN
         RAISE EXCEPTION 'changed body approved';
+    END IF;
+    IF journal.decide('00000000-0000-4000-8000-000000000007',1,'approve')<>'OUT_OF_SCOPE'
+       OR journal.decide('00000000-0000-4000-8000-000000000008',1,'approve')<>'OUT_OF_SCOPE' THEN
+        RAISE EXCEPTION 'unregistered profile or wrong baseline approved';
+    END IF;
+    IF has_table_privilege('ww_gateway','journal.write_profiles','INSERT,UPDATE,DELETE') OR
+       has_table_privilege('ww_reviewer','journal.write_profiles','INSERT,UPDATE,DELETE') THEN
+        RAISE EXCEPTION 'application role can change write profiles';
     END IF;
 END $$;
 RESET ROLE;
@@ -77,10 +85,43 @@ BEGIN
         RAISE EXCEPTION 'non-atomic claim event';
     END IF;
 END $$;
+SET LOCAL ROLE ww_gateway;
+DO $$
+DECLARE
+    op uuid := '00000000-0000-4000-8000-000000000001';
+    scope bytea;
+BEGIN
+    SELECT binding INTO scope FROM journal.proposals WHERE handle=op;
+    IF journal.record_observation(op,'wrong'::bytea,'CONFIRMED','exact_change') OR
+       journal.record_observation('00000000-0000-4000-8000-000000000002',scope,'NO_EFFECT','final_empty') THEN
+        RAISE EXCEPTION 'unbound inspection accepted';
+    END IF;
+    IF NOT journal.record_observation(op,scope,'UNKNOWN','open_window') THEN
+        RAISE EXCEPTION 'inspection missing';
+    END IF;
+    IF journal.record_observation(op,scope,'CONFIRMED','exact_change') OR
+       journal.claim_dispatch(op,scope) IS NOT NULL OR
+       (SELECT state FROM journal.proposal_status WHERE handle=op)<>'UNKNOWN' THEN
+        RAISE EXCEPTION 'inspection overwritten or claim reopened';
+    END IF;
+    BEGIN
+        DELETE FROM journal.observations;
+        RAISE EXCEPTION 'gateway erased evidence';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+    IF (SELECT last_seq FROM journal.streams)<>2 OR
+        NOT EXISTS(SELECT FROM journal.events WHERE seq=2 AND kind='observed.UNKNOWN') THEN
+        RAISE EXCEPTION 'inspection event missing';
+    END IF;
+END $$;
 ROLLBACK TO before_claim;
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM journal.events) OR EXISTS (SELECT FROM journal.streams) OR
+    IF EXISTS (SELECT FROM journal.observations) OR EXISTS (SELECT FROM journal.events) OR EXISTS (SELECT FROM journal.streams) OR
        EXISTS (SELECT FROM journal.dispatch_claims) OR EXISTS (SELECT FROM journal.task_locks) THEN
         RAISE EXCEPTION 'rollback retained claim data';
     END IF;

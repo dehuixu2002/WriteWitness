@@ -18,20 +18,25 @@ var ErrBaseline = errors.New("target baseline unavailable")
 // Keep this value across dispatch. Capture must never run after a write.
 type Window struct {
 	run, operation string
-	version        int
+	contract       verify.Contract
 }
 
 func Capture(ctx context.Context, db *pgx.Conn, run, operation string) (Window, error) {
+	return CaptureWithContract(ctx, db, run, operation, verify.LabContract())
+}
+
+func CaptureWithContract(ctx context.Context, db *pgx.Conn, run, operation string, contract verify.Contract) (Window, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	w := Window{run: run, operation: operation}
-	if !ready(db) || run == "" || operation == "" {
+	w := Window{run: run, operation: operation, contract: contract}
+	var version int
+	if !contract.Valid() || !ready(db) || run == "" || operation == "" {
 		return Window{}, ErrBaseline
 	}
 	err := db.QueryRow(ctx, `SELECT baseline_version FROM lab_api.observed_window
         WHERE run_id=$1::text::uuid AND operation_id=$2 AND NOT sealed AND record_count=0`,
-		run, operation).Scan(&w.version)
-	if err != nil || w.version != 7 {
+		run, operation).Scan(&version)
+	if err != nil || version != contract.Version {
 		return Window{}, ErrBaseline
 	}
 	return w, nil
@@ -42,7 +47,12 @@ func ready(db *pgx.Conn) bool {
 	return db != nil && !db.IsClosed() && db.PgConn().TxStatus() == 'I' && !db.PgConn().IsBusy()
 }
 
-func (w Window) Version() int64 { return int64(w.version) }
+// Matches binds the observer capability to the proposal before persistence.
+func (w Window) Matches(handle string, contract verify.Contract) bool {
+	return w.run != "" && w.contract == contract && contract.Valid() && w.operation == handle
+}
+
+func (w Window) Version() int64 { return int64(w.contract.Version) }
 
 // The left join distinguishes a real empty window from an unavailable one.
 // Two unique rows already prove a violation for the single-note profile.
@@ -55,22 +65,22 @@ const snapshot = `SELECT w.sealed, w.record_count, c.change_id, c.kind, c.ticket
 
 func (w Window) Inspect(ctx context.Context, db *pgx.Conn) verify.Result {
 	unknown := verify.Result{Verdict: verify.Unknown, Reason: "observation_unavailable"}
-	if w.version != 7 || !ready(db) {
+	if !w.contract.Valid() || !ready(db) {
 		return unknown
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	rows, err := db.Query(ctx, snapshot, w.run, w.operation, w.version)
+	rows, err := db.Query(ctx, snapshot, w.run, w.operation, w.contract.Version)
 	if err != nil {
 		return unknown
 	}
 	defer rows.Close()
-	a := verify.LabApproval()
+	a := w.contract.Approval
 	o := verify.Observation{
 		Source: "target.restricted_view", Attribution: "target_stamped_operation",
 		Scope: []string{"notes", "ticket.status"}, Missing: []string{}, Changes: []verify.Change{},
 	}
-	seen, emptyBody := false, false
+	seen := false
 	for rows.Next() {
 		var id *int64
 		var kind, ticket, visibility, body *string
@@ -92,22 +102,16 @@ func (w Window) Inspect(ctx context.Context, db *pgx.Conn) verify.Result {
 			c.Visibility = *visibility
 		}
 		if body != nil {
-			c.Body = *body
-			emptyBody = emptyBody || (*kind == "note.created" && *body == "")
+			c.ObserveBody(*body)
 		}
 		o.Changes = append(o.Changes, c)
 	}
 	if !seen || rows.Err() != nil {
 		return unknown
 	}
-	// The JSON lab profile treats an absent body as unknown. SQL also
-	// distinguishes a known empty string, which contradicts "Reviewed".
-	if emptyBody {
-		return verify.Result{Verdict: verify.Conflict, Reason: "wrong_body"}
-	}
 	o.Complete = len(o.Changes) == o.RecordCount
-	result, err := verify.Evaluate(verify.Input{
-		Schema: verify.Schema, Authorization: a, Baseline: verify.Baseline{Version: w.version}, Observation: o,
+	result, err := w.contract.Evaluate(verify.Input{
+		Schema: verify.Schema, Authorization: a, Baseline: verify.Baseline{Version: w.contract.Version}, Observation: o,
 	})
 	if err != nil {
 		return unknown

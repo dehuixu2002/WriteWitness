@@ -49,6 +49,9 @@ func shape(d *json.Decoder, t reflect.Type) bool {
 		fields := make(map[string]reflect.StructField, t.NumField())
 		for i := 0; i < t.NumField(); i++ {
 			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
 			fields[strings.Split(f.Tag.Get("json"), ",")[0]] = f
 		}
 		for d.More() {

@@ -1,4 +1,4 @@
-// Package proposal owns the pending-only MCP profile. It has no write connection to a target.
+// Package proposal binds scoped requests to review, one-use execution and status.
 package proposal
 
 import (
@@ -13,6 +13,7 @@ import (
 
 	"writewitness.local/ww/internal/policy"
 	"writewitness.local/ww/internal/strictjson"
+	"writewitness.local/ww/internal/verify"
 )
 
 var (
@@ -70,15 +71,24 @@ type Store interface {
 	lookup(context.Context, binding, string) (string, error)
 }
 type Service struct {
-	target Target
-	policy *policy.Policy
-	actor  Enrollment
-	store  Store
-	scope  binding
-	now    func() time.Time
+	contract verify.Contract
+	target   Target
+	policy   *policy.Policy
+	actor    Enrollment
+	store    Store
+	scope    binding
+	now      func() time.Time
 }
 
 func Enroll(e Enrollment, store Store) (*Service, error) {
+	return EnrollWithContract(e, store, verify.LabContract())
+}
+
+// EnrollWithContract binds a trusted profile to a proposal-only session.
+func EnrollWithContract(e Enrollment, store Store, contract verify.Contract) (*Service, error) {
+	if !contract.Valid() {
+		return nil, ErrEnrollment
+	}
 	for _, id := range []string{e.Workspace, e.Subject, e.Role, e.Run, e.Task, e.Slot, e.Route, e.ToolRevision, e.Verifier} {
 		if !identifier.MatchString(id) {
 			return nil, ErrEnrollment
@@ -87,7 +97,7 @@ func Enroll(e Enrollment, store Store) (*Service, error) {
 	if e.PolicyEpoch < 1 || e.TargetVersion < 1 || e.ExpiresAt < 1 || e.ExpiresAt > 253402300799 || store == nil {
 		return nil, ErrEnrollment
 	}
-	rules, err := policy.Default()
+	rules, err := policy.ForTicket(contract.Approval.Ticket)
 	if err != nil {
 		return nil, ErrEnrollment
 	}
@@ -95,7 +105,7 @@ func Enroll(e Enrollment, store Store) (*Service, error) {
 	if err != nil {
 		return nil, ErrEnrollment
 	}
-	return &Service{actor: e, policy: rules, store: store, scope: binding{slot{e.Workspace, e.Run, e.Task, e.Slot}, string(raw), e.ExpiresAt}, now: time.Now}, nil
+	return &Service{contract: contract, actor: e, policy: rules, store: store, scope: binding{slot{e.Workspace, e.Run, e.Task, e.Slot}, string(raw), e.ExpiresAt}, now: time.Now}, nil
 }
 
 func (s *Service) expired() bool { return s.now().Unix() >= s.scope.expires }
@@ -110,7 +120,8 @@ func (s *Service) Call(ctx context.Context, tool string, raw []byte) (Status, er
 	if tool == "note_status" {
 		action = policy.Read
 	}
-	d := s.policy.Evaluate(s.actor.PolicyEpoch, policy.Input{Action: action, Role: s.actor.Role, Target: "T-42", Visibility: "internal"})
+	a := s.contract.Approval
+	d := s.policy.Evaluate(s.actor.PolicyEpoch, policy.Input{Action: action, Role: s.actor.Role, Target: a.Ticket, Visibility: a.Visibility})
 	if s.actor.Route != policy.Write || (action == policy.Write && d.Effect != policy.Review) || (action == policy.Read && d.Effect != policy.Allow) {
 		return Status{}, ErrDenied
 	}
@@ -119,7 +130,7 @@ func (s *Service) Call(ctx context.Context, tool string, raw []byte) (Status, er
 	switch tool {
 	case "propose_note":
 		n, bad := strictjson.Decode[Note](bytes.NewReader(raw))
-		if bad != nil || n.Ticket != "T-42" || n.Visibility != "internal" || len(n.Body) > s.policy.MaxBodyBytes() ||
+		if bad != nil || n.Ticket != a.Ticket || n.Visibility != a.Visibility || len(n.Body) > s.policy.MaxBodyBytes() ||
 			strings.TrimSpace(n.Body) == "" || strings.ContainsRune(n.Body, unicode.ReplacementChar) ||
 			strings.IndexFunc(n.Body, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) >= 0 {
 			return Status{}, ErrInvalid
@@ -163,9 +174,13 @@ func (s *Service) Call(ctx context.Context, tool string, raw []byte) (Status, er
 			return Status{}, err
 		}
 	}
-	next := map[string]string{"PENDING": "await_review", "APPROVED": "await_dispatch", "DISPATCHING": "observe_only", "DENIED": "stop", "STALE": "request_new_review", "EXPIRED": "stop"}[state]
+	next := map[string]string{
+		"PENDING": "await_review", "APPROVED": "await_dispatch", "DISPATCHING": "observe_only",
+		"DENIED": "stop", "STALE": "request_new_review", "EXPIRED": "stop",
+		"CONFIRMED": "stop", "NO_EFFECT": "stop", "CONFLICT": "stop", "UNKNOWN": "observe_only",
+	}[state]
 	if next == "" {
 		return Status{}, ErrStore
 	}
-	return Status{Operation: handle, State: state, Next: next, Claimed: state == "DISPATCHING"}, nil
+	return Status{Operation: handle, State: state, Next: next, Claimed: state == "DISPATCHING" || state == "CONFIRMED" || state == "CONFLICT" || state == "NO_EFFECT" || state == "UNKNOWN"}, nil
 }

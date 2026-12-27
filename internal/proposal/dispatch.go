@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"writewitness.local/ww/internal/strictjson"
+	"writewitness.local/ww/internal/verify"
 )
 
 var (
@@ -25,10 +26,16 @@ type Target interface {
 
 // EnrollExecutor is the write-capable path. Enroll alone remains read-only for execution.
 func EnrollExecutor(e Enrollment, db *pgx.Conn, target Target) (*Service, error) {
-	if db == nil || target == nil {
+	return EnrollExecutorWithContract(e, db, target, verify.LabContract())
+}
+
+// EnrollExecutorWithContract accepts only trusted launcher configuration.
+// The reviewer also checks the exact note against the database owner's profile.
+func EnrollExecutorWithContract(e Enrollment, db *pgx.Conn, target Target, contract verify.Contract) (*Service, error) {
+	if db == nil || target == nil || e.TargetVersion != int64(contract.Version) {
 		return nil, ErrEnrollment
 	}
-	svc, err := Enroll(e, NewPostgres(db))
+	svc, err := EnrollWithContract(e, NewPostgres(db), contract)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +45,7 @@ func EnrollExecutor(e Enrollment, db *pgx.Conn, target Target) (*Service, error)
 
 type commitFunc func(context.Context, pgx.Tx) error
 
-func (p *postgres) claim(ctx context.Context, b binding, op string) (Note, error) {
+func (p *postgres) claim(ctx context.Context, b binding, op string, expected Note) (Note, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	tx, err := p.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -58,7 +65,7 @@ func (p *postgres) claim(ctx context.Context, b binding, op string) (Note, error
 		return Note{}, ErrNoClaim
 	}
 	n, err := strictjson.Decode[Note](bytes.NewReader(raw))
-	if err != nil || n != (Note{"T-42", "internal", "Reviewed"}) {
+	if err != nil || n != expected {
 		return Note{}, ErrDenied
 	}
 	// A write may have committed even when the client received an error.
@@ -70,7 +77,8 @@ func (p *postgres) claim(ctx context.Context, b binding, op string) (Note, error
 }
 
 func (s *Service) dispatch(ctx context.Context, handle string) (string, error) {
-	version, err := s.target.Version(ctx, "T-42")
+	a := s.contract.Approval
+	version, err := s.target.Version(ctx, a.Ticket)
 	if err != nil || version != s.actor.TargetVersion {
 		return "", ErrPreflight
 	}
@@ -81,7 +89,7 @@ func (s *Service) dispatch(ctx context.Context, handle string) (string, error) {
 	if !ok {
 		return "", ErrStore
 	}
-	n, err := store.claim(ctx, s.scope, handle)
+	n, err := store.claim(ctx, s.scope, handle, Note{a.Ticket, a.Visibility, a.Body})
 	if errors.Is(err, ErrNoClaim) {
 		status, readErr := store.lookup(ctx, s.scope, handle)
 		if readErr != nil {

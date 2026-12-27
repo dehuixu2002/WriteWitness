@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"writewitness.local/ww/internal/proposal"
-	"writewitness.local/ww/internal/strictjson"
 )
 
 var errReview = errors.New("review unavailable")
@@ -52,10 +50,13 @@ func operator(args []string, out io.Writer) error {
 	if err != nil {
 		return errReview
 	}
-	defer conn.Close(ctx)
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		_ = conn.Close(cleanup)
+	}()
 	if decide {
-		var result string
-		err = conn.QueryRow(ctx, "SELECT journal.decide($1::text::uuid,$2,$3)", args[1], version, args[3]).Scan(&result)
+		result, err := proposal.Decide(ctx, conn, args[1], version, args[3])
 		if err != nil {
 			return errReview
 		}
@@ -64,28 +65,16 @@ func operator(args []string, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(map[string]string{"state": result, "operation": args[1]})
 	}
-	var state string
-	var scope, payload []byte
-	var expires, session time.Time
-	var epoch int64
-	err = conn.QueryRow(ctx, `SELECT version,state,binding,payload,expires_at,session_expires,active_epoch
-        FROM journal.review_cards WHERE handle=$1::text::uuid`, args[1]).Scan(&version, &state, &scope, &payload, &expires, &session, &epoch)
+	card, err := proposal.Review(ctx, conn, args[1])
 	if err != nil {
 		return errReview
 	}
-	enrollment, err := strictjson.Decode[proposal.Enrollment](bytes.NewReader(scope))
-	if err != nil {
-		return errReview
-	}
-	note, err := strictjson.Decode[proposal.Note](bytes.NewReader(payload))
-	if err != nil {
-		return errReview
-	}
+	note := card.Note
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(map[string]any{
-		"operation": args[1], "version": version, "state": state, "sessionExpires": session.UTC(),
-		"taskExpires": expires.UTC(), "activePolicy": epoch, "enrollment": enrollment,
+		"operation": args[1], "version": card.Version, "state": card.State, "sessionExpires": card.Session.UTC(),
+		"taskExpires": card.Expires.UTC(), "activePolicy": card.Epoch, "enrollment": card.Enrollment,
 		"ticket": note.Ticket, "visibility": note.Visibility, "bodyQuoted": strconv.QuoteToASCII(note.Body),
 		"bodyBytes": len(note.Body),
 	})

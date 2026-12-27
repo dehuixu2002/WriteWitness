@@ -6,23 +6,26 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"writewitness.local/ww/internal/proposal"
 	"writewitness.local/ww/internal/strictjson"
+	"writewitness.local/ww/internal/verify"
 )
 
-const noteSchema = `{"type":"object","additionalProperties":false,"required":["ticket","visibility","body"],"properties":{"ticket":{"type":"string","const":"T-42"},"visibility":{"type":"string","const":"internal"},"body":{"type":"string","minLength":1,"maxLength":512}}}`
+const noteSchemaFormat = `{"type":"object","additionalProperties":false,"required":["ticket","visibility","body"],"properties":{"ticket":{"type":"string","const":%q},"visibility":{"type":"string","const":"internal"},"body":{"type":"string","minLength":1,"maxLength":512}}}`
 const refSchema = `{"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"type":"string","format":"uuid"}}}`
 
 // A private pipe supplies the scope and, for the isolated test only,
 // one gateway login. Neither credential is part of an MCP message.
 type launch struct {
+	Contract   verify.Contract     `json:"contract"`
 	Enrollment proposal.Enrollment `json:"enrollment"`
 	Socket     string              `json:"socket"`
 	Password   string              `json:"password"`
@@ -32,14 +35,14 @@ var testSocket = regexp.MustCompile(`^/tmp/ww-pg[.][a-zA-Z0-9]{8}$`)
 
 func serveProposals(ctx context.Context, enrollment io.Reader) error {
 	in, err := strictjson.Decode[launch](enrollment)
-	if err != nil {
+	if err != nil || in.Contract.Approval.Visibility != "internal" || int64(in.Contract.Version) != in.Enrollment.TargetVersion {
 		return proposal.ErrEnrollment
 	}
 	var store proposal.Store
 	if in.Socket == "" && in.Password == "" {
 		store = proposal.NewMemory()
 	} else {
-		if !testSocket.MatchString(in.Socket) || in.Password == "" || len(in.Password) > 128 {
+		if !labHost(in.Socket) || in.Password == "" || len(in.Password) > 128 {
 			return proposal.ErrEnrollment
 		}
 		config, err := pgx.ParseConfig("host=/tmp port=5432 user=service_gateway dbname=ww_journal sslmode=disable connect_timeout=5")
@@ -55,10 +58,12 @@ func serveProposals(ctx context.Context, enrollment io.Reader) error {
 		defer conn.Close(context.Background())
 		store = proposal.NewPostgres(conn)
 	}
-	svc, err := proposal.Enroll(in.Enrollment, store)
+	svc, err := proposal.EnrollWithContract(in.Enrollment, store, in.Contract)
 	if err != nil {
 		return err
 	}
+	// EnrollWithContract validates the trusted ticket against the policy domain.
+	noteSchema := fmt.Sprintf(noteSchemaFormat, in.Contract.Approval.Ticket)
 	server := mcp.NewServer(implementation("ww-pending"), nil)
 	for _, spec := range []struct{ name, description, schema string }{
 		{"propose_note", "Propose one internal note for review. Maximum 512 UTF-8 bytes.", noteSchema},
@@ -87,6 +92,15 @@ func demoIdentity() proposal.Enrollment {
 }
 
 func connectProposals(ctx context.Context, in launch) (*mcp.ClientSession, error) {
+	if in.Contract == (verify.Contract{}) {
+		in.Contract = verify.LabContract()
+	}
+	return connectLaunched(ctx, "_proposals", "pending", []string{"execute_note", "note_status", "propose_note"}, in)
+}
+
+func labHost(host string) bool { return testSocket.MatchString(host) || host == "127.0.0.1" }
+
+func connectLaunched(ctx context.Context, role, mode string, tools []string, in any) (*mcp.ClientSession, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -103,7 +117,7 @@ func connectProposals(ctx context.Context, in launch) (*mcp.ClientSession, error
 	if err != nil {
 		return nil, err
 	}
-	return connectProfile(ctx, "_proposals", "pending", []string{"execute_note", "note_status", "propose_note"}, r)
+	return connectProfile(ctx, role, mode, tools, r)
 }
 
 type ProposalReport struct {

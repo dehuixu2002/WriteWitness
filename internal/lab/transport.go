@@ -60,12 +60,15 @@ func Child(ctx context.Context, role, mode string) error {
 	if os.Getenv("WW_CHILD") != "1" {
 		return errors.New("internal role")
 	}
-	if role == "_proposals" {
+	if role == "_proposals" || role == "_dbfixture" {
 		file := os.NewFile(3, "lab-enrollment")
 		if file == nil {
 			return errors.New("missing enrollment descriptor")
 		}
 		defer file.Close()
+		if role == "_dbfixture" {
+			return serveDBFixture(ctx, mode, file)
+		}
 		return serveProposals(ctx, file)
 	}
 	truth := os.NewFile(3, "lab-grader")

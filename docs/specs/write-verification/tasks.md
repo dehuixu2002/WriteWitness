@@ -2,7 +2,7 @@
 
 The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. The interactive operator UI is pending.
 
-See the [validation record](../../validation.md). The next feature is WW-09. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). The next feature is WW-10. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -72,7 +72,7 @@ See the [validation record](../../validation.md). The next feature is WW-09. WW-
   - P0 · 5 h · Requires WW-03, WW-07
   - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 5.1_
 
-- [ ] 9. WW-09 · Ship the CLI walking skeleton
+- [x] 9. WW-09 · Ship the CLI walking skeleton
   - Wire propose, approve, execute, inspect and a repeated request. Document the no-key path and limitations.
   - Acceptance — A clean run shows one confirmed note, one conflict and two ambiguous histories with distinct hidden counts.
   - Test — Compare with the nine inherited expectations. Confirm no provider or real resource is contacted.

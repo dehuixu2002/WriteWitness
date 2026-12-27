@@ -18,11 +18,17 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	if len(args) > 0 && (args[0] == "review" || args[0] == "decide") {
 		return operator(args, out)
 	}
-	if len(args) == 2 && (args[0] == "_gateway" || args[0] == "_fixture" || args[0] == "_proposals") {
+	if len(args) == 2 && (args[0] == "_gateway" || args[0] == "_fixture" || args[0] == "_proposals" || args[0] == "_dbfixture") {
 		return lab.Child(context.Background(), args[0], args[1])
 	}
 	if len(args) == 1 {
 		switch args[0] {
+		case "walkthrough":
+			rows, err := lab.Walkthrough(context.Background())
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(rows)
 		case "check":
 			v, err := verify.Decode(in)
 			if err != nil {
@@ -65,7 +71,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return enc.Encode(result)
 		}
 	}
-	return fmt.Errorf("usage: ww check < input.json | ww demo | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json")
+	return fmt.Errorf("usage: ww check < input.json | ww demo | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww review HANDLE | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
 }
 func main() {
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {

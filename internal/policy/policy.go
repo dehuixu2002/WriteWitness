@@ -24,6 +24,7 @@ const (
 var (
 	roles        = []string{"assistant", "reviewer"}
 	targets      = []string{"T-42", "T-99"}
+	ticketID     = regexp.MustCompile(`^T-[0-9]{1,32}$`)
 	visibilities = []string{"internal", "public"}
 	ruleName     = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 	errPolicy    = errors.New("invalid policy document")
@@ -74,6 +75,7 @@ type Report struct {
 	Shadowed     []string `json:"shadowed"`
 }
 type Policy struct {
+	targets  []string
 	revision int64
 	limits   Limits
 	table    map[Input]Decision
@@ -102,7 +104,7 @@ func (r rule) applies(q Input) bool {
 	return q.Action == r.Action && matches(r.Roles, q.Role) && matches(r.Targets, q.Target) && matches(r.Visibility, q.Visibility)
 }
 
-func domain() []Input {
+func domain(targets []string) []Input {
 	var out []Input
 	for _, action := range []string{Write, Read} {
 		for _, role := range roles {
@@ -116,9 +118,36 @@ func domain() []Input {
 	return out
 }
 
+// ForTicket substitutes the launcher's one ticket in the embedded profile.
+// Never expand the set of allowed tickets or relax the public-note deny rule.
+func ForTicket(ticket string) (*Policy, error) {
+	if !ticketID.MatchString(ticket) || ticket == targets[1] {
+		return nil, errPolicy
+	}
+	d, err := strictjson.Decode[document](bytes.NewReader(defaults))
+	if err != nil {
+		return nil, errPolicy
+	}
+	for _, r := range d.Rules {
+		for i, target := range r.Targets {
+			if target == targets[0] {
+				r.Targets[i] = ticket
+			}
+		}
+	}
+	return compile(d, []string{ticket, targets[1]})
+}
+
 func Compile(r io.Reader) (*Policy, error) {
 	d, err := strictjson.Decode[document](r)
-	if err != nil || d.Schema != "ww.policy.v1" || d.Revision < 1 || d.Default != Deny || len(d.Rules) > 128 ||
+	if err != nil {
+		return nil, errPolicy
+	}
+	return compile(d, targets)
+}
+
+func compile(d document, targets []string) (*Policy, error) {
+	if d.Schema != "ww.policy.v1" || d.Revision < 1 || d.Default != Deny || len(d.Rules) > 128 ||
 		d.Limits.Writes != 1 || d.Limits.Seconds < 1 || d.Limits.Seconds > 3600 || d.Limits.Body < 1 || d.Limits.Body > 512 {
 		return nil, errPolicy
 	}
@@ -135,9 +164,9 @@ func Compile(r io.Reader) (*Policy, error) {
 		}
 		seen[rule.ID] = true
 	}
-	p := &Policy{revision: d.Revision, limits: d.Limits, table: map[Input]Decision{}, shadowed: []string{}}
+	p := &Policy{targets: targets, revision: d.Revision, limits: d.Limits, table: map[Input]Decision{}, shadowed: []string{}}
 	effective := map[string]bool{}
-	for _, q := range domain() {
+	for _, q := range domain(p.targets) {
 		decision := Decision{Effect: Deny, Reason: "default_deny", Matches: []string{}}
 		best := 0
 		for _, rule := range d.Rules {
@@ -188,7 +217,7 @@ func (p *Policy) MaxBodyBytes() int { return p.limits.Body }
 
 func (p *Policy) Simulate() Report {
 	out := Report{Revision: p.revision, Limits: p.limits, Shadowed: slices.Clone(p.shadowed)}
-	for _, q := range domain() {
+	for _, q := range domain(p.targets) {
 		d := p.Evaluate(p.revision, q)
 		out.Rows = append(out.Rows, Row{q, d})
 		if len(d.Matches) > 1 {

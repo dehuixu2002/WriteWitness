@@ -115,3 +115,26 @@ func TestInvalidPolicies(t *testing.T) {
 		}
 	}
 }
+
+func TestTrustedTicketReplacesDefault(t *testing.T) {
+	p, err := ForTicket("T-17")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ ticket, visibility, want string }{
+		{"T-17", "internal", Review}, {"T-17", "public", Deny},
+		{"T-42", "internal", Deny}, {"T-99", "internal", Deny},
+	} {
+		if got := p.Evaluate(7, Input{Write, "assistant", tc.ticket, tc.visibility}); got.Effect != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+	for _, invalid := range []string{"", "*", "T-99", "T-42\n"} {
+		if _, err := ForTicket(invalid); err == nil {
+			t.Fatalf("bad ticket accepted %q", invalid)
+		}
+	}
+	if got := p.Simulate(); len(got.Rows) != 16 || got.Limits.Writes != 1 {
+		t.Fatal("scope changed")
+	}
+}
