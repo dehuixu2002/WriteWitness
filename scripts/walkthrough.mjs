@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
@@ -25,9 +26,26 @@ export function parseRuns(log) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const runs = parseRuns(readFileSync(process.argv[2], "utf8"))
+  const log = readFileSync(process.argv[2], "utf8")
+  const runs = parseRuns(log)
+  const history = log.split(/\r?\n/).filter(line => line.startsWith("WW_HISTORY "))
+  assert.equal(history.length, runs.flat().length, "Missing journal exports")
+  const snapshots = runs.flat().map((row, i) => {
+    const input = history[i].slice("WW_HISTORY ".length)
+    const { timeline, operations } = JSON.parse(execFileSync("bin/ww", ["replay"], { input, encoding: "utf8" }))
+    assert.equal(operations.length, 1)
+    assert.equal(operations[0].operation, row.operation)
+    assert.equal(operations[0].state, row.scenario === "denied" ? "DENIED" : row.state)
+    return timeline
+  })
   const rows = runs[0]
-  mkdirSync("artifacts", { recursive: true })
+  mkdirSync("artifacts/history", { recursive: true })
+  for (const [i, row] of rows.entries()) {
+    const file = "artifacts/history/" + row.scenario + ".json"
+    const tmp = file + "." + process.pid + ".tmp"
+    writeFileSync(tmp, JSON.stringify(snapshots[i], null, 2) + "\n", { flag: "wx" })
+    renameSync(tmp, file)
+  }
   const tmp = "artifacts/walkthrough." + process.pid + ".tmp"
   writeFileSync(tmp, JSON.stringify({ schema: "ww.walkthrough.v1", scriptedReview: true, runs }, null, 2) + "\n", { flag: "wx" })
   renameSync(tmp, "artifacts/walkthrough.json")
@@ -38,5 +56,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       ...[r.attempts, r.fixtureCalls, r.graderEffects].map(n => String(n).padStart(5)))
   }
   console.log("* Grader-only rows are counted after verification. DENIED remains the review decision.")
-  console.log("Saved all runs in artifacts/walkthrough.json")
+  console.log("Saved all runs in artifacts/walkthrough.json and first-run histories in artifacts/history/")
 }

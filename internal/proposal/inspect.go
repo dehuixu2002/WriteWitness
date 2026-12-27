@@ -24,12 +24,13 @@ func (s *Service) Inspect(ctx context.Context, handle string, window readback.Wi
 	if st.State != "DISPATCHING" || !st.Claimed {
 		return verify.Result{}, ErrNoClaim
 	}
-	result := window.Inspect(ctx, observer)
+	evidence := window.Observe(ctx, observer)
+	result := evidence.Result
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	var recorded bool
-	err = store.db.QueryRow(ctx, `SELECT journal.record_observation($1::text::uuid,$2,$3,$4)`,
-		handle, []byte(s.scope.identity), result.Verdict, result.Reason).Scan(&recorded)
+	err = store.db.QueryRow(ctx, `SELECT journal.record_observation($1::text::uuid,$2,$3,$4,$5,$6)`,
+		handle, []byte(s.scope.identity), result.Verdict, result.Reason, evidence.Window, evidence.Changes).Scan(&recorded)
 	if err != nil {
 		return verify.Result{}, ErrStore
 	}

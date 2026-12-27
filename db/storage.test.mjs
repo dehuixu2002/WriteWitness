@@ -36,6 +36,7 @@ for (const name of ["journal", "ticket"]) {
       await db.exec(await sql("sql/" + name))
       if (name === "journal") {
         await db.exec(await sql("sql/review"))
+        await db.exec(await sql("sql/events"))
         await db.exec(await sql("sql/dispatch"))
       }
       await db.exec(await sql("test-" + name))
@@ -150,7 +151,48 @@ test("operator review enforces versions, expiry, exact intent, grant count and a
   await withFreshDatabase(async db => {
     await db.exec(await sql("sql/journal"))
     await db.exec(await sql("sql/review"))
+    await db.exec(await sql("sql/events"))
     await db.exec(await sql("sql/dispatch"))
     await db.exec(await sql("test-review"))
+  })
+})
+
+test("a redacted PostgreSQL snapshot replays offline and rejects edits", async () => {
+  await withFreshDatabase(async db => {
+    for (const file of ["journal", "review", "events", "dispatch"]) await db.exec(await sql("sql/" + file))
+    await db.exec("SET ROLE ww_gateway")
+    await db.query(`INSERT INTO journal.proposals(workspace,run_id,task,slot,binding,payload,expires_at)
+      VALUES('private-workspace','private-run','private-task','only',
+        'private-identity'::bytea,'private-body'::bytea,clock_timestamp()+interval '10 minutes')`)
+    const { rows } = await db.query(`SELECT * FROM journal.event_page('private-workspace','private-run',0,32) ORDER BY seq`)
+    assert.equal(rows.length, 2)
+    const [head] = rows
+    const h = {
+      schema: "ww.journal.v1", stream: head.stream_id, head: Number(head.last_seq),
+      asOfUs: Number(head.as_of_us), checksum: head.checksum,
+      events: rows.map(e => ({
+        seq: Number(e.seq), operation: e.handle, stage: e.stage, kind: e.kind, occurredUs: Number(e.occurred_us),
+        deadlineUs: Number(e.deadline_us), window: e.window_state, changes: e.changes, reason: e.reason,
+      })),
+    }
+    const replay = history => execFileSync(binary, ["replay"], {
+      input: JSON.stringify(history), encoding: "utf8", stdio: "pipe", env: {},
+    })
+    const output = replay(h)
+    assert.doesNotMatch(output, /private-/)
+    assert.deepEqual(JSON.parse(output).operations, [{
+      operation: head.handle, version: 1, state: "PENDING", claimed: false, window: "", changes: -1, reason: "",
+    }])
+    assert.equal(replay(h), output)
+    for (const edited of [
+      { ...h, asOfUs: h.asOfUs + 1 },
+      { ...h, events: h.events.slice(1) },
+      { ...h, events: [...h.events].reverse() },
+      { ...h, events: [h.events[0], h.events[0]] },
+      { ...h, secret: "private-sentinel" },
+    ]) {
+      assert.throws(() => replay(edited), err =>
+        err.status === 2 && !err.stdout && !err.stderr.includes("private-"))
+    }
   })
 })

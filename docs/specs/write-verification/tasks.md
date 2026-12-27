@@ -2,7 +2,7 @@
 
 The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. The interactive operator UI is pending.
 
-See the [validation record](../../validation.md). The next feature is WW-10. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). The next feature is WW-11. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -81,7 +81,7 @@ See the [validation record](../../validation.md). The next feature is WW-10. WW-
 
 ## Week 4
 
-- [ ] 10. WW-10 · Make the event journal replayable
+- [x] 10. WW-10 · Make the event journal replayable
   - Use a scoped stream counter, bounded event schema, redaction and rebuildable historical projection.
   - Acceptance — Every committed transition has ordered evidence and a rolled-back transition is absent.
   - Test — Force out-of-order transaction completion. Assert no missed cursor, duplicate event or leaked sentinel.

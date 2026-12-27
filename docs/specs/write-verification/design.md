@@ -92,7 +92,26 @@ The trusted launcher binds the ticket, expected body, visibility and version to 
 
 Every target call goes through a separate MCP `add_note` subprocess. The child receives its fixture login and run binding through a private descriptor. Each run has an immutable baseline and a fresh ID. The insert trigger checks that the run and operation still own the active window. A target may exit after committing the change but before sending a receipt. A fresh proposal process reads the saved outcome in the restart case.
 
-After dispatch the gateway records one bounded initial observation for a claimed handle and advances its event stream in the same transaction. A repeated execution sees the recorded status, including UNKNOWN. After a decision the harness compares target calls and grader counts before and after a repeat. A declined proposal has no claim or journal observation. The test separately closes and reads the target window to verify absence. Crash recovery, re-observation and a full replay projection are later milestones.
+After dispatch the gateway records one bounded initial observation for a claimed handle and advances its event stream in the same transaction. A repeated execution sees the recorded status, including UNKNOWN. After a decision the harness compares target calls and grader counts before and after a repeat. A declined proposal has no claim or journal observation. The test separately closes and reads the target window to verify absence. Crash recovery and re-observation are later milestones.
+
+## WW-10 · Journal replay
+
+One stream belongs to a workspace and run. The exported stream ID is a random UUID. Only the trusted gateway can fetch bounded pages. The operation handle groups events within a stream. A monotonically increasing stream sequence orders them. The six facts below map to four public proposal versions.
+
+| Transaction | Events in order | Projection |
+|---|---|---|
+| Proposal inserted | `proposal.created`, `policy.review_required` | v1 PENDING |
+| Reviewer decides | `review.approved` or `review.denied` | v2 APPROVED or DENIED |
+| One-use claim committed | `dispatch.claimed` | v3 DISPATCHING |
+| Observation committed | `readback.observed`, `verdict.<outcome>` | v4 with one of four verifier outcomes |
+
+The policy event records the review requirement on an admitted proposal. Rejected arguments and repeated requests that leave state unchanged add no transition. No operation can advance past a denial. A proposal insert starts the stream if needed. The same transaction writes the operation, appends its event or pair and advances the stream head. A locked head serializes writers only within one stream. A rollback restores both the sequence and checksum. Dispatch rechecks the grant clock after taking that lock. Each operation and stage can occur at most once.
+
+The observer provides a summary from the same target snapshot used for the verdict. The window is open, closed or unavailable. Counts use -1 for unavailable, 0 for none, 1 for one and 2 for two or more. The gateway persists that summary and the verdict. No observation grants a new dispatch. A reviewer cannot call the observation function.
+
+The exporter uses a read-only repeatable-read transaction, pages of 16 and a maximum of 128 events. Every page must agree on stream, head, cutoff and checksum. The bounded CLI rejects incomplete snapshots, gaps, unexpected fields, wrong stage order and invalid reason codes. Its pure reducer uses the recorded cutoff and deadlines for pending and approved operations. It returns operations in creation order. Later policy changes or reviewer revocations are live authorization checks outside this historical projection. Replay never reevaluates eligibility to send.
+
+The stream head stores a rolling SHA-256 checksum over the previous value and the typed event fields. The export includes the cutoff in the final checksum. This detects accidental edits or drift relative to the recorded head. Anyone able to replace both the archive and its checksum can supply a different history. This lab assumes a trusted database owner, gateway and export path. It has no external signature or independent timestamp service.
 
 ## Future persistent path
 

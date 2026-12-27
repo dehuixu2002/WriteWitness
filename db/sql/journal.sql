@@ -24,5 +24,5 @@ CREATE TABLE journal.proposals (
 GRANT SELECT ON journal.proposals TO ww_gateway;
 GRANT INSERT (workspace, run_id, task, slot, binding, payload, expires_at)
     ON journal.proposals TO ww_gateway;
--- State transitions and the atomic event cursor belong to WW-07.
+-- The history triggers are installed after the review schema.
 COMMIT;

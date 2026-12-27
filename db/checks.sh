@@ -124,7 +124,7 @@ if [ -x "$test_binary" ]; then
     export PGUSER=service_gateway PGDATABASE=ww_journal PGPASSWORD="$gateway_key"
     export WW_TEST_REVIEW="$a_key" WW_TEST_WRITER="$fixture_key" WW_TEST_GRADER="$grader_key"
     export WW_TEST_CONTROL="$control_key" WW_TEST_OBSERVER="$observer_key"
-    for name in TestDispatchRace TestTargetReadback; do
+    for name in TestDispatchRace TestTargetReadback TestJournalOrdering; do
       output=$("$test_binary" -test.v -test.run "^$name$") || { echo "$output"; exit 1; }
       echo "$output"
       echo "$output" | grep -q "^--- PASS: $name "
@@ -133,12 +133,16 @@ if [ -x "$test_binary" ]; then
   assert_query "$owner_key" ww_owner ww_journal '4|4|4|4' \
     "SELECT count(*),count(DISTINCT claim_id),count(DISTINCT grant_id),count(DISTINCT task)
      FROM journal.dispatch_claims WHERE run_id='ww07';"
-  assert_query "$owner_key" ww_owner ww_journal '4|1|4|4' \
+  assert_query "$owner_key" ww_owner ww_journal '4|4|19|4' \
     "SELECT count(*),min(seq),max(seq),count(DISTINCT handle)
-     FROM journal.events WHERE run_id='ww07' AND kind='dispatch.claimed';"
-  assert_query "$owner_key" ww_owner ww_journal 4 \
+     FROM journal.events JOIN journal.streams USING(stream_id) WHERE run_id='ww07' AND kind='dispatch.claimed';"
+  assert_query "$owner_key" ww_owner ww_journal 19 \
     "SELECT last_seq FROM journal.streams WHERE run_id='ww07';"
   echo "PASS: 32 independent claimants, one dispatch, four atomic claim events"
+  assert_query "$owner_key" ww_owner ww_journal '18|1|18|9' \
+    "SELECT count(*),min(seq),max(seq),count(DISTINCT handle)
+     FROM journal.events JOIN journal.streams USING(stream_id)
+     WHERE workspace='sensitive-workspace' AND run_id='ww10';"
 fi
 
 # Only the isolated guest and the disposable Compose lab ship the CLI.
@@ -150,7 +154,7 @@ INSERT INTO journal.write_profiles VALUES ('verifier.alt','T-17','internal','Che
 SQL
   report=$(env -i PATH="$PATH" LC_ALL=C WW_DISPOSABLE=yes PGHOST="$PGHOST" PGPASSWORD="$gateway_key" \
     WW_TEST_REVIEW="$a_key" WW_TEST_CONTROL="$control_key" WW_TEST_OBSERVER="$observer_key" \
-    WW_TEST_WRITER="$fixture_key" WW_TEST_GRADER="$grader_key" "$cli" walkthrough)
+    WW_TEST_WRITER="$fixture_key" WW_TEST_GRADER="$grader_key" "$cli" walkthrough --journal)
   assert_query "$owner_key" ww_owner ww_journal '12|12|12' \
     "SELECT count(*),count(DISTINCT handle),count(DISTINCT grant_id)
      FROM journal.dispatch_claims WHERE run_id<>'ww07';"
@@ -158,6 +162,8 @@ SQL
     "SELECT count(*),count(*) FILTER (WHERE verdict='CONFIRMED'),
       count(*) FILTER (WHERE verdict='CONFLICT'),count(*) FILTER (WHERE verdict='UNKNOWN'),
       count(*) FILTER (WHERE verdict='NO_EFFECT') FROM journal.observations;"
-  printf 'WW_WALK %s\n' "$report"
+  test "$(printf '%s\n' "$report" | grep -c '^WW_HISTORY ')" -eq 16
+  printf '%s\n' "$report"
+  echo "PASS: 16 replay projections match the live journal"
   echo "PASS: 16 CLI scenarios with scripted review and repeat checks"
 fi

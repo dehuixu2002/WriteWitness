@@ -31,6 +31,14 @@ Six NOLOGIN group roles have distinct privileges. For live checks the launcher p
 
 The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. One immutable dispatch claim spends the grant and the task quota. Its transaction advances a per-run cursor and records the event. Restart recovery and production identities remain separate work. The in-memory demo and PostgreSQL walkthrough have separate fixtures. The walkthrough records a first observation for each claim and appends a scoped event in the same transaction. Repeated or unbound observations cannot replace it. Only the database owner registers approval profiles. The walkthrough adds one synthetic alternate profile to the disposable journal.
 
+## Journal and export
+
+Fresh clusters install `sql/events.sql` after the reviewer tables and before dispatch. The setup scripts initialize disposable databases only. They do not migrate an existing volume. The proposal and decision triggers append automatically. Claim and readback use the same private append function in their original transactions. The six application roles have no direct event or cursor mutation privileges.
+
+The gateway can call `journal.event_page(workspace, run, after_seq, page_size)` for a single stream. Page size is 1–32. A cursor starts at 0 and advances to the last received sequence. Use the same workspace and run on every page. The trusted lab exporter is limited to 128 events and rejects larger streams. The returned records exclude names, private arguments, credential material and test facts. The function is unavailable to the observer, reviewer, fixture, controller and grader.
+
+Use `make walkthrough`, then `bin/ww replay < artifacts/history/public.json` to inspect a closed-window conflict without opening a database connection. `TestJournalOrdering` exercises reversed transaction completion, rollback, independent streams and pagination against real PostgreSQL.
+
 ## Readback and finality
 
 Both `db-smoke` and `db-isolated` run `TestTargetReadback` with distinct PostgreSQL logins. A controller calls `lab_api.start_window` and the read-only observer captures an open, empty baseline (version 7 by default and 12 in the alternate walkthrough). The trusted fixture may append zero or more effects and call `lab_api.seal_window`. Updating the same row orders sealing and appending. A stale scope or late append fails with SQLSTATE 44000.

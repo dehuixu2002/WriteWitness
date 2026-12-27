@@ -81,7 +81,7 @@ END $$;
 RESET ROLE;
 DO $$
 BEGIN
-    IF (SELECT count(*) FROM journal.events)<>1 OR (SELECT last_seq FROM journal.streams)<>1 THEN
+    IF (SELECT count(*) FROM journal.events)<>19 OR (SELECT last_seq FROM journal.streams)<>19 THEN
         RAISE EXCEPTION 'non-atomic claim event';
     END IF;
 END $$;
@@ -92,14 +92,24 @@ DECLARE
     scope bytea;
 BEGIN
     SELECT binding INTO scope FROM journal.proposals WHERE handle=op;
-    IF journal.record_observation(op,'wrong'::bytea,'CONFIRMED','exact_change') OR
-       journal.record_observation('00000000-0000-4000-8000-000000000002',scope,'NO_EFFECT','final_empty') THEN
+    IF journal.record_observation(op,'wrong'::bytea,'CONFIRMED','exact_change','closed',1) OR
+       journal.record_observation('00000000-0000-4000-8000-000000000002',scope,'NO_EFFECT','final_empty','closed',0) THEN
         RAISE EXCEPTION 'unbound inspection accepted';
     END IF;
-    IF NOT journal.record_observation(op,scope,'UNKNOWN','open_window') THEN
+    BEGIN
+        PERFORM journal.record_observation(op,scope,'CONFIRMED','exact_change','open',1);
+        RAISE EXCEPTION 'accepted confirmation without closure';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        PERFORM journal.record_observation(op,scope,'UNKNOWN','private_sentinel','closed',0);
+        RAISE EXCEPTION 'accepted free-form event reason';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    IF NOT journal.record_observation(op,scope,'UNKNOWN','open_window','open',0) THEN
         RAISE EXCEPTION 'inspection missing';
     END IF;
-    IF journal.record_observation(op,scope,'CONFIRMED','exact_change') OR
+    IF journal.record_observation(op,scope,'CONFIRMED','exact_change','closed',1) OR
        journal.claim_dispatch(op,scope) IS NOT NULL OR
        (SELECT state FROM journal.proposal_status WHERE handle=op)<>'UNKNOWN' THEN
         RAISE EXCEPTION 'inspection overwritten or claim reopened';
@@ -113,15 +123,17 @@ END $$;
 RESET ROLE;
 DO $$
 BEGIN
-    IF (SELECT last_seq FROM journal.streams)<>2 OR
-        NOT EXISTS(SELECT FROM journal.events WHERE seq=2 AND kind='observed.UNKNOWN') THEN
+    IF (SELECT last_seq FROM journal.streams)<>21 OR
+        NOT EXISTS(SELECT FROM journal.events WHERE seq=20 AND kind='readback.observed'
+            AND window_state='open' AND changes=0) OR
+        NOT EXISTS(SELECT FROM journal.events WHERE seq=21 AND kind='verdict.UNKNOWN' AND reason='open_window') THEN
         RAISE EXCEPTION 'inspection event missing';
     END IF;
 END $$;
 ROLLBACK TO before_claim;
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM journal.observations) OR EXISTS (SELECT FROM journal.events) OR EXISTS (SELECT FROM journal.streams) OR
+    IF EXISTS (SELECT FROM journal.observations) OR (SELECT count(*) FROM journal.events)<>18 OR (SELECT last_seq FROM journal.streams)<>18 OR
        EXISTS (SELECT FROM journal.dispatch_claims) OR EXISTS (SELECT FROM journal.task_locks) THEN
         RAISE EXCEPTION 'rollback retained claim data';
     END IF;

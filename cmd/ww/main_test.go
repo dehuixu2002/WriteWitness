@@ -25,3 +25,17 @@ func TestUsageAndDisposableGuard(t *testing.T) {
 		t.Fatal("walkthrough accepted without a launcher")
 	}
 }
+
+func TestReplayRejectsPrivateOrIncompleteInput(t *testing.T) {
+	for _, raw := range []string{
+		`{"schema":"ww.journal.v1","private":"secret-sentinel"}`, `{"events":[]}`,
+		`{"schema":"ww.journal.v1","schema":"ww.journal.v1"}`,
+		strings.Repeat("x", 65537),
+	} {
+		var out bytes.Buffer
+		err := run([]string{"replay"}, strings.NewReader(raw), &out)
+		if err == nil || strings.Contains(err.Error(), "secret-sentinel") || out.Len() != 0 {
+			t.Fatal("invalid replay produced output")
+		}
+	}
+}

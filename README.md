@@ -12,7 +12,8 @@ Open the **WriteWitness** folder in your editor. The included `WriteWitness.code
 
 | Command | Result |
 |---|---|
-| `make walkthrough` | Run 16 scripted review and write scenarios on disposable PostgreSQL. Save `artifacts/walkthrough.json`. |
+| `make walkthrough` | Run 16 scripted review and write scenarios on disposable PostgreSQL. Save `artifacts/walkthrough.json` and redacted snapshots in `artifacts/history/`. |
+| `bin/ww replay < artifacts/history/public.json` | Rebuild a recorded conflict offline after `make walkthrough`. |
 | `make demo` | Build the CLI and refresh `web/src/report.json` from nine scenarios. |
 | `bin/ww check < bench/visibility/inputs/input-04.json` | Print a JSON verdict with reason `wrong_visibility`. |
 | `make dev` | Run the experiment and serve the report on [localhost](http://127.0.0.1:5173). Stop with Ctrl+C. |
@@ -43,6 +44,20 @@ Run `make walkthrough` from the repository root. It uses local Docker Compose wh
 
 The reviewer is scripted and uses a separate database login. The supervisor checks the original card and records an explicit versioned decision. The target runs in an MCP subprocess. Only the independent observer provides verification evidence. The grader counts physical effects after the verdict. See [all nine prototype comparisons](bench/prototype-parity.csv) and the [validation record](docs/validation.md#ww-09--cli-walkthrough).
 
+## Replay a saved operation
+
+Once `make walkthrough` finishes, its disposable database can be gone. The CLI reads one saved JSON file and returns the ordered timeline and reconstructed operations. It never contacts the target or sends another write.
+
+```sh
+bin/ww replay < artifacts/history/public.json
+bin/ww replay < artifacts/history/dropped.json
+bin/ww replay < artifacts/history/denied.json
+```
+
+Start with `public`. The event sequence shows creation, policy review, approval, dispatch, one change in a closed window and a `CONFLICT` with reason `wrong_visibility`. The `dropped` case ends in `CONFIRMED` even though the reply was lost. The `denied` timeline ends at the review decision. Its separate test-only empty-window check has no claim in the journal.
+
+The CLI evaluates deadlines at the recorded cutoff and checks sequence, lifecycle and checksum before printing anything. Invalid or incomplete input exits 2. A saved history cannot authorize a write. The [validation record](docs/validation.md#ww-10--journal-replay) explains the bounds and concurrency test.
+
 ## Exercise the proposal workflow
 
 Use `make db-check` for a local database check. Run `make db-isolated` for the full CLI and restart integration check. It requires Python 3, curl, Node, npm and Go. The first run downloads pinned artifacts for a small local Linux guest. See [database notes](db/README.md) for the network, storage and credential boundaries. The guest runs the real Linux PostgreSQL server and compiled Go gateway without a Docker socket. Its database is discarded after each run.
@@ -68,7 +83,7 @@ Each change follows three steps. Define the expected behavior, document the desi
 
 1. [Requirements](docs/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
 2. [Design](docs/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
-3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-09 are complete. Next is **WW-10**, which adds event replay.
+3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-10 are complete. Next is **WW-11**, which covers recovery of unfinished claims without redispatch.
 
 The [validation record](docs/validation.md) distinguishes tested behavior and planned work. [Original estimates](docs/backlog.csv) and [evaluation protocol](docs/evaluation.md) are planning references. The task checkboxes are authoritative for implementation progress.
 
@@ -80,7 +95,7 @@ The [validation record](docs/validation.md) distinguishes tested behavior and pl
 
 ## Scope of this build
 
-- `cmd/ww` runs the verifier, policy simulation, scoped proposals and operator commands. `ww check` exits 0 for every valid verdict and 2 for invalid input. A zero exit code does not mean the write was confirmed.
+- `cmd/ww` runs the verifier, offline replay, policy simulation, scoped proposals and operator commands. `ww check` exits 0 for every valid verdict and 2 for invalid input. A zero exit code does not mean the write was confirmed.
 - `internal/verify` evaluates only the normalized contract. Supply evidence on stdin. The checker never opens the answer key.
 - `internal/lab` negotiates two real MCP stdio links with a synthetic target. The harness collects a redacted summary of each winning call. Test-only facts are joined after the decision. A shared OS identity and trusted fixture limit the isolation claim.
 - `web` is a read-only viewer of a generated snapshot. It cannot approve or replay a request. `db` contains the storage boundary. An integration test feeds projected rows to `ww check`. The nine-case web report uses the in-memory fixture.

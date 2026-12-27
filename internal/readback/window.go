@@ -63,8 +63,20 @@ const snapshot = `SELECT w.sealed, w.record_count, c.change_id, c.kind, c.ticket
     WHERE w.run_id=$1::text::uuid AND w.operation_id=$2 AND w.baseline_version=$3
     ORDER BY c.change_id LIMIT 2`
 
+// Evidence preserves the window state and a bounded count from the same
+// snapshot as the verdict. -1 means unavailable and 2 means two or more.
+type Evidence struct {
+	Result  verify.Result
+	Window  string
+	Changes int
+}
+
 func (w Window) Inspect(ctx context.Context, db *pgx.Conn) verify.Result {
-	unknown := verify.Result{Verdict: verify.Unknown, Reason: "observation_unavailable"}
+	return w.Observe(ctx, db).Result
+}
+
+func (w Window) Observe(ctx context.Context, db *pgx.Conn) Evidence {
+	unknown := Evidence{Result: verify.Result{Verdict: verify.Unknown, Reason: "observation_unavailable"}, Window: "unavailable", Changes: -1}
 	if !w.contract.Valid() || !ready(db) {
 		return unknown
 	}
@@ -116,5 +128,9 @@ func (w Window) Inspect(ctx context.Context, db *pgx.Conn) verify.Result {
 	if err != nil {
 		return unknown
 	}
-	return result
+	state := "open"
+	if o.Closed {
+		state = "closed"
+	}
+	return Evidence{Result: result, Window: state, Changes: min(o.RecordCount, 2)}
 }

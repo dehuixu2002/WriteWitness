@@ -107,8 +107,39 @@ An accept-every-receipt control would mark all eight `accepted` replies successf
 
 The **separate** `TestTargetReadback` matrix grew from 14 to 16 cases. Before the fix, a second known empty body hid an earlier visibility conflict or collateral change. Both new tests returned `wrong_body`. After the fix both match the first contradiction by change ID. SQL NULL still means missing evidence. An observed empty string contradicts the approved body. The suite checks both input orders in Go. Of the 14 cases with successful inserts, 13 lack support for confirmation (8 contradictions and 5 unresolved cases).
 
+## WW-10 · Journal replay
+
+Run `make walkthrough`, then `bin/ww replay < artifacts/history/public.json`. The first command verifies each projection against the live journal and exports the first run's histories. The second uses only standard input and outputs `mode: replay`, the timeline and its reconstructed operations. Try `denied.json`, `expired.json`, `before.json` and `dropped.json` to compare the stopping point of each operation.
+
+Each disposable cluster exercises 16 scenarios. Twelve claimed operations record six events each. Four unclaimed operations record three each. All 84 events replay into the following 16 states with the expected proposal version and, where applicable, verdict reason.
+
+| Historical state | Count | What was recorded |
+|---|---:|---|
+| CONFIRMED | 5 | One exact closed change |
+| CONFLICT | 2 | Wrong visibility or body |
+| UNKNOWN | 4 | Two masked observations and two unavailable observations |
+| NO_EFFECT | 1 | Refused tool call with a sealed empty set |
+| DENIED | 1 | Rejection with no claim |
+| APPROVED | 2 | Invalid replacement arguments left the grant unused |
+| EXPIRED | 1 | The review deadline passed by the snapshot cutoff |
+
+A denied proposal has no journal readback. Its separate target-only absence check in WW-09 explains the difference between the two reports. Timed expiry is derived from saved deadlines. Policy retirement and reviewer revocation remain live checks. The CLI neither restores permissions nor resends requests.
+
+### Cursor and rollback experiment
+
+`TestJournalOrdering` starts two transactions, allocates the older ID first and commits the newer transaction first. A reader saves its position at that point. A control using the highest visible inserting transaction ID sees only one of the two proposals across both reads. The stream cursor sees both. This is one forced ordering in a fresh cluster, with no throughput or production-rate claim.
+
+While the older writer holds an uncommitted position, a same-stream follower hits lock timeout and a second workspace commits independently. A rolled-back insert and a duplicate slot add no events. Resuming in three-event pages and fetching a separate 16-event-per-page snapshot return the same 18 ordered events for nine proposals. SQL tests also roll back claim and observation together and verify that the previous 18-event head remains intact.
+
+### Boundaries and offline checks
+
+- The original regression inserted a proposal and found no creation or policy events. The fixed trigger adds both within the insert transaction. The SQL suite checks direct update, delete and forged append attempts and verifies mutation privileges across all six application roles.
+- An embedded PostgreSQL test sends a real snapshot to the compiled CLI with an empty environment. Two replays match. A changed cutoff, missing event, reversed order, duplicate and extra private field all fail with exit 2 and empty stdout.
+- The Go reducer checks lifecycle order and version, complete atomic pairs, allowed evidence and contiguous sequence before returning a projection. A maximum-size export has 128 events. Invalid, incomplete or oversized inputs never yield a partial result.
+- The export contains bounded facts and an integrity checksum. The checksum has no external trust anchor. No production identities, live target data or paid model calls are used.
+
 ## Reproduction
 
-- `make validate db-config` passed, including Go module verification, vet, the race detector, six embedded SQL checks, TypeScript and the offline reader.
+- `make validate db-config` passed, including Go module verification, vet, the race detector, seven embedded PostgreSQL checks, TypeScript and the offline reader.
 - `make db-isolated` passed both live cluster runs. `make walkthrough` also checked cross-run parity and wrote the JSON report.
 - `go test -count=6 ./internal/proposal ./internal/lab ./internal/policy` passed on the host.

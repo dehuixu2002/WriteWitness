@@ -105,30 +105,56 @@ func gatewayCall(ctx context.Context, in launch, name string, args any) (proposa
 
 // Walkthrough runs only in the disposable database harness. Freeze each
 // observation before asking the independent grader for the physical row count.
-func Walkthrough(parent context.Context) ([]WalkRow, error) {
+func Walkthrough(parent context.Context) ([]WalkRow, []proposal.History, error) {
 	ctx, cancel := context.WithTimeout(parent, 150*time.Second)
 	defer cancel()
 	var p peers
 	defer p.close()
 	if err := p.open(ctx, os.Getenv("PGHOST")); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var report []WalkRow
+	var histories []proposal.History
 	for _, spec := range walkCases {
-		row, err := p.runCase(ctx, spec.name)
+		e := demoIdentity()
+		row, err := p.runCase(ctx, spec.name, e)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", spec.name, err)
+			return nil, nil, fmt.Errorf("%s: %w", spec.name, err)
 		}
 		if err := spec.check(row); err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		h, err := p.checkReplay(ctx, e, row)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", spec.name, err)
 		}
 		report = append(report, row)
+		histories = append(histories, h)
 	}
-	return report, nil
+	return report, histories, nil
 }
 
-func (p *peers) runCase(ctx context.Context, name string) (WalkRow, error) {
-	e := demoIdentity()
+func (p *peers) checkReplay(ctx context.Context, e proposal.Enrollment, row WalkRow) (proposal.History, error) {
+	h, err := proposal.ReadHistory(ctx, p.gateway, e.Workspace, e.Run)
+	if err != nil {
+		return proposal.History{}, err
+	}
+	ops, err := proposal.Replay(h)
+	if err != nil || len(ops) != 1 || ops[0].Operation != row.Operation {
+		return proposal.History{}, proposal.ErrHistory
+	}
+	op := ops[0]
+	var version int
+	var state string
+	err = p.gateway.QueryRow(ctx, "SELECT version,state FROM journal.proposal_status WHERE handle=$1::text::uuid",
+		row.Operation).Scan(&version, &state)
+	if err != nil || op.State != state || op.Version != version || (op.Claimed && op.Reason != row.Reason) {
+		return proposal.History{}, errors.New("replay differs from journal status")
+	}
+	return h, nil
+}
+
+func (p *peers) runCase(ctx context.Context, name string, e proposal.Enrollment) (WalkRow, error) {
 	contract := verify.LabContract()
 	if name == "alternate" {
 		e.Verifier, e.Task = "verifier.alt", "note-17"

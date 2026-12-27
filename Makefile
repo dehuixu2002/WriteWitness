@@ -79,7 +79,7 @@ db-config:
 	docker compose --env-file .env.example config --quiet
 
 .PHONY: walkthrough
-walkthrough:
+walkthrough: build
 	@set -eu; mkdir -p .local; log=$$(mktemp .local/walkthrough.XXXXXX); \
 	trap 'rm -f "$$log"' EXIT; \
 	runner=$$(sh db/select-runner.sh); \
