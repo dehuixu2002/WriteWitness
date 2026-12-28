@@ -24,6 +24,7 @@ let ordered = 0
 let recovered = 0
 let attributed = 0
 let operators = 0
+let fencing = 0
 let passes = 0
 let reviews = 0
 let restarts = 0
@@ -38,6 +39,7 @@ guest.add_listener("serial0-output-byte", byte => {
   if (line.startsWith("--- PASS: TestCrashRecovery ")) recovered++
   if (line.startsWith("--- PASS: TestAttributionAndFinality ")) attributed++
   if (line.startsWith("--- PASS: TestOperatorAPI ")) operators++
+  if (line.startsWith("PASS: WW-14 late-reader fencing")) fencing++
   if (line.startsWith("--- PASS: TestJournalOrdering ")) ordered++
   if (line.startsWith("WW_WALK ") && JSON.parse(line.slice(8)).length === 16) walkthroughs++
   if (line.startsWith("--- PASS: TestTargetReadback ")) readbacks++
@@ -46,7 +48,7 @@ guest.add_listener("serial0-output-byte", byte => {
   if (line.startsWith("PASS: operator CLI, one winner")) reviews++
   if (line.trim() === '"restartChecked": true,') restarts++
   if (line === "WW_GUEST_FAIL") process.exit(1)
-  if (line === "WW_GUEST_OK") process.exit(histories === 32 && recovered === 2 && attributed === 2 && operators === 2 && ordered === 2 && walkthroughs === 2 && readbacks === 2 && claims === 2 && passes === 2 && reviews === 2 && restarts === 2 ? 0 : 1)
+  if (line === "WW_GUEST_OK") process.exit(histories === 32 && recovered === 2 && attributed === 2 && operators === 2 && fencing === 2 && ordered === 2 && walkthroughs === 2 && readbacks === 2 && claims === 2 && passes === 2 && reviews === 2 && restarts === 2 ? 0 : 1)
   line = ""
 })
 setTimeout(() => {

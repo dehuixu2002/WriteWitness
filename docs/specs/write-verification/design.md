@@ -151,6 +151,12 @@ Keep the offline report (`web/index.html` → `web/dist/index.html`) completely 
 
 State is split into authoritative server data, in-flight submission phase (`idle` / `sending` / `verifying`), and local UI navigation (`run`, `filter`, `selectedHandle`, `mobileView`). Monotonic sequence counters discard late older `GET` responses. Decisions never update optimistically; if a `POST` loses its reply or hits `5xx`, buttons remain disabled while the UI issues a read-only `GET` to converge on server state without resending the write. Desktop shows a two-column queue and immutable detail view with visible whitespace, quoted body and byte count; narrow viewports switch between queue and detail (`data-mobile-view`) with `ArrowUp`/`ArrowDown`/`Home`/`End` navigation, `Escape` / Back return, and focus restoration preserving the active filter.
 
+## WW-15 · Bounded SSE status stream and backfill
+
+`GET /api/v1/runs/{run}/events` adds a bounded, same-origin Server-Sent Events stream guarded by the same `Host`, `Origin`, `Sec-Fetch-Site`, no-query, cookie session and DB `active_reviewer` checks as all WW-13 routes. `journal.review_events(ws, rid, after_seq, page_size)` exposes only redacted lifecycle fields (`stream_id`, `last_seq`, `total_proposals`, `seq`, `handle`, `stage`, `kind`, `occurred_us`, `window_state`, `changes`, `reason`) to `ww_reviewer` inside one read-only repeatable-read snapshot.
+
+Clients resume with `Last-Event-ID: <streamUUID>:<seq>`. Complete committed slices are emitted as atomic `event: batch` frames so paired transitions (such as `readback.observed` + `verdict.*`) are never observed split. Missing cursors, stream switches, expired cursors (`last_seq - seq > maxBacklog`), cursors ahead of `last_seq`, or runs over the 64-proposal snapshot limit emit `event: reset` and close without advancing past omitted items. Heartbeats use SSE comments. Each operator has a capped stream count (`429`), bounded write buffer, and write deadline; slow consumers, logouts, operator revocations and DB assignment expirations terminate cleanly with zero leaks.
+
 ## Future persistent path
 
 ```mermaid

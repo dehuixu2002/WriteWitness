@@ -59,9 +59,10 @@ func newFakeDB(now time.Time) *fakeDB {
 }
 
 type fakeReviewer struct {
-	db     *fakeDB
-	login  string
-	expiry time.Time
+	db       *fakeDB
+	login    string
+	expiry   time.Time
+	eventsFn func(ctx context.Context, ws, run string, afterSeq int64, limit int) (proposal.ReviewEventBatch, error)
 }
 
 func (f *fakeReviewer) Active(_ context.Context, ws string) (time.Time, error) {
@@ -88,7 +89,11 @@ func (f *fakeReviewer) Snapshot(_ context.Context, ws, run string, _ int) (propo
 			})
 		}
 	}
-	return proposal.RunSnapshot{Stream: "44444444-4444-4444-8444-444444444444", Watermark: 6, SessionExpires: f.expiry, Items: items}, nil
+	return proposal.RunSnapshot{
+		Stream: "44444444-4444-4444-8444-444444444444", Watermark: 6,
+		TotalCount: int64(len(items)), Limit: maxSnapshotItems, Complete: true,
+		SessionExpires: f.expiry, Items: items,
+	}, nil
 }
 
 func (f *fakeReviewer) Review(_ context.Context, ws, handle string) (proposal.ReviewCard, error) {
@@ -151,6 +156,23 @@ func (f *fakeReviewer) Acknowledge(_ context.Context, ws, handle string, version
 	c.Version++
 	f.db.cards[handle] = c
 	return "ACKNOWLEDGED", nil
+}
+
+func (f *fakeReviewer) Events(ctx context.Context, ws, run string, afterSeq int64, limit int) (proposal.ReviewEventBatch, error) {
+	if f.eventsFn != nil {
+		return f.eventsFn(ctx, ws, run, afterSeq, limit)
+	}
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	if f.db.revoked[f.login] {
+		return proposal.ReviewEventBatch{}, ErrUnavailable
+	}
+	return proposal.ReviewEventBatch{
+		Stream:         "44444444-4444-4444-8444-444444444444",
+		LastSeq:        6,
+		TotalProposals: 1,
+		Events:         []proposal.ReviewEvent{},
+	}, nil
 }
 
 func newReq(method, path, body string) *http.Request {
@@ -275,7 +297,7 @@ func TestEnrollmentHostOriginAndCSRF(t *testing.T) {
 		{"dup-json-key", func() *http.Request { r := newReq(http.MethodPost, "/api/v1/operations/"+demoHandle+"/decision", `{"action":"reject","action":"approve"}`); r.Header.Set(csrfHeaderName, csrf); r.Header.Set("If-Match", `"1"`); r.AddCookie(winner); return r }(), http.StatusBadRequest},
 		{"oversized-body", func() *http.Request { r := newReq(http.MethodPost, "/api/v1/operations/"+demoHandle+"/decision", `{"action":"`+strings.Repeat("a", MaxRequestBytes)+`"}`); r.Header.Set(csrfHeaderName, csrf); r.Header.Set("If-Match", `"1"`); r.AddCookie(winner); return r }(), http.StatusRequestEntityTooLarge},
 		{"client-workspace-query", func() *http.Request { r := newReq(http.MethodGet, "/api/v1/runs/ww13/snapshot?workspace=foreign", ""); r.AddCookie(winner); return r }(), http.StatusBadRequest},
-		{"sse-not-in-ww13", func() *http.Request { r := newReq(http.MethodGet, "/api/v1/runs/ww13/events", ""); r.AddCookie(winner); return r }(), http.StatusNotFound},
+		{"events-bad-cursor", func() *http.Request { r := newReq(http.MethodGet, "/api/v1/runs/ww13/events", ""); r.Header.Set("Last-Event-ID", "bad"); r.AddCookie(winner); return r }(), http.StatusBadRequest},
 	}
 	for _, tc := range badChecks {
 		rec := httptest.NewRecorder()
@@ -494,7 +516,7 @@ func TestForeignWorkspaceDoubleSubmitLostReplyAckAndRevocation(t *testing.T) {
 		t.Fatalf("revoked DB reviewer accepted: %d", rec.Code)
 	}
 
-	// Logout clears cookie and invalidates session.
+	// Sign out clears cookie and invalidates session.
 	rec = httptest.NewRecorder()
 	r = newReq(http.MethodDelete, "/api/v1/session", "")
 	r.AddCookie(cookieA)
@@ -509,5 +531,56 @@ func TestForeignWorkspaceDoubleSubmitLostReplyAckAndRevocation(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, r)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("logged-out session accepted: %d", rec.Code)
+	}
+}
+
+type boundaryStore struct {
+	fakeReviewer
+	count int64
+}
+
+func (b *boundaryStore) Snapshot(_ context.Context, _, _ string, limit int) (proposal.RunSnapshot, error) {
+	if b.count > int64(limit) {
+		return proposal.RunSnapshot{TotalCount: b.count, Limit: limit, Complete: false, Truncated: true, SessionExpires: b.expiry, Items: []proposal.SnapshotItem{}}, nil
+	}
+	items := make([]proposal.SnapshotItem, 0, b.count)
+	for range b.count {
+		items = append(items, proposal.SnapshotItem{Operation: demoHandle, Version: 1, State: "PENDING", Task: "t", Slot: "s", ExpiresAt: b.expiry, ActivePolicy: 7})
+	}
+	return proposal.RunSnapshot{
+		Stream: "44444444-4444-4444-8444-444444444444", Watermark: b.count * 2,
+		TotalCount: b.count, Limit: limit, Complete: true, SessionExpires: b.expiry, Items: items,
+	}, nil
+}
+
+func TestSnapshotBoundary64And65(t *testing.T) {
+	now := time.Date(2026, 12, 27, 20, 0, 0, 0, time.UTC)
+	db := newFakeDB(now)
+	st := &boundaryStore{fakeReviewer: fakeReviewer{db: db, login: "rev-a", expiry: now.Add(5 * time.Minute)}}
+	srv, err := NewServer(Config{AllowedHosts: []string{testHost}, AllowedOrigin: testOrigin, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ck, _, _ := enroll(t, srv, Principal{OperatorID: "alice", Workspace: "demo", Store: st})
+	for _, n := range []int64{0, 64} {
+		st.count = n
+		rec := httptest.NewRecorder()
+		r := newReq(http.MethodGet, "/api/v1/runs/ww14-bound/snapshot", "")
+		r.AddCookie(ck)
+		srv.Handler().ServeHTTP(rec, r)
+		var resp RunSnapshotResponse
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil ||
+			!resp.Complete || resp.TotalCount != n || int64(len(resp.Items)) != n || resp.Limit != maxSnapshotItems || resp.Watermark != n*2 {
+			t.Fatalf("count=%d unexpected: code=%d body=%s", n, rec.Code, rec.Body.String())
+		}
+	}
+	st.count = 65
+	rec := httptest.NewRecorder()
+	r := newReq(http.MethodGet, "/api/v1/runs/ww14-bound/snapshot", "")
+	r.AddCookie(ck)
+	srv.Handler().ServeHTTP(rec, r)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"snapshot_truncated"`) ||
+		!strings.Contains(rec.Body.String(), `"totalCount":65`) || strings.Contains(rec.Body.String(), `"watermark"`) {
+		t.Fatalf("count=65 unexpected: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

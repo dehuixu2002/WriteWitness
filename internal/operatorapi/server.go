@@ -53,6 +53,7 @@ type ReviewerStore interface {
 	Review(ctx context.Context, workspace, handle string) (proposal.ReviewCard, error)
 	Decide(ctx context.Context, workspace, handle string, version int, choice string) (string, error)
 	Acknowledge(ctx context.Context, workspace, handle string, version int) (string, error)
+	Events(ctx context.Context, workspace, run string, afterSeq int64, limit int) (proposal.ReviewEventBatch, error)
 }
 
 type Principal struct {
@@ -75,12 +76,18 @@ type AuditEntry struct {
 }
 
 type Config struct {
-	AllowedHosts  []string
-	AllowedOrigin string
-	SecureCookies bool
-	SessionTTL    time.Duration
-	Now           func() time.Time
-	Logger        func(AuditEntry)
+	AllowedHosts          []string
+	AllowedOrigin         string
+	SecureCookies         bool
+	SessionTTL            time.Duration
+	StreamPollInterval    time.Duration
+	HeartbeatInterval     time.Duration
+	StreamWriteTimeout    time.Duration
+	StreamMaxBacklog      int64
+	StreamBufferSize      int
+	MaxStreamsPerOperator int
+	Now                   func() time.Time
+	Logger                func(AuditEntry)
 }
 
 type enrollmentEntry struct {
@@ -95,16 +102,24 @@ type sessionEntry struct {
 }
 
 type Server struct {
-	allowedHosts  map[string]struct{}
-	allowedOrigin string
-	secureCookies bool
-	sessionTTL    time.Duration
-	now           func() time.Time
-	logger        func(AuditEntry)
+	allowedHosts       map[string]struct{}
+	allowedOrigin      string
+	secureCookies      bool
+	sessionTTL         time.Duration
+	streamPollInterval time.Duration
+	heartbeatInterval  time.Duration
+	streamWriteTimeout time.Duration
+	streamMaxBacklog   int64
+	streamBufferSize   int
+	maxStreamsPerOp    int
+	now                func() time.Time
+	logger             func(AuditEntry)
 
 	mu          sync.Mutex
 	enrollments map[[32]byte]enrollmentEntry
 	sessions    map[[32]byte]sessionEntry
+	streams     map[uint64]streamSub
+	nextSubID   uint64
 }
 
 func NewServer(cfg Config) (*Server, error) {
@@ -135,15 +150,46 @@ func NewServer(cfg Config) (*Server, error) {
 	if now == nil {
 		now = time.Now
 	}
+	poll := cfg.StreamPollInterval
+	if poll <= 0 {
+		poll = defaultStreamPollInterval
+	}
+	hb := cfg.HeartbeatInterval
+	if hb <= 0 {
+		hb = defaultHeartbeatInterval
+	}
+	writeTimeout := cfg.StreamWriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = defaultStreamWriteTimeout
+	}
+	maxBacklog := cfg.StreamMaxBacklog
+	if maxBacklog <= 0 {
+		maxBacklog = defaultStreamMaxBacklog
+	}
+	bufSize := cfg.StreamBufferSize
+	if bufSize <= 0 {
+		bufSize = defaultStreamBufferSize
+	}
+	maxStreams := cfg.MaxStreamsPerOperator
+	if maxStreams <= 0 {
+		maxStreams = defaultMaxStreamsPerOp
+	}
 	return &Server{
-		allowedHosts:  hosts,
-		allowedOrigin: u.Scheme + "://" + strings.ToLower(u.Host),
-		secureCookies: cfg.SecureCookies,
-		sessionTTL:    ttl,
-		now:           now,
-		logger:        cfg.Logger,
-		enrollments:   make(map[[32]byte]enrollmentEntry),
-		sessions:      make(map[[32]byte]sessionEntry),
+		allowedHosts:       hosts,
+		allowedOrigin:      u.Scheme + "://" + strings.ToLower(u.Host),
+		secureCookies:      cfg.SecureCookies,
+		sessionTTL:         ttl,
+		streamPollInterval: poll,
+		heartbeatInterval:  hb,
+		streamWriteTimeout: writeTimeout,
+		streamMaxBacklog:   maxBacklog,
+		streamBufferSize:   bufSize,
+		maxStreamsPerOp:    maxStreams,
+		now:                now,
+		logger:             cfg.Logger,
+		enrollments:        make(map[[32]byte]enrollmentEntry),
+		sessions:           make(map[[32]byte]sessionEntry),
+		streams:            make(map[uint64]streamSub),
 	}, nil
 }
 
@@ -182,6 +228,7 @@ func (s *Server) RevokeOperator(operatorID string) {
 			delete(s.sessions, k)
 		}
 	}
+	s.cancelOperatorStreamsLocked(operatorID)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -211,8 +258,18 @@ type RunSnapshotResponse struct {
 	Workspace      string                 `json:"workspace"`
 	Stream         string                 `json:"stream"`
 	Watermark      int64                  `json:"watermark"`
+	TotalCount     int64                  `json:"totalCount"`
+	Limit          int                    `json:"limit"`
+	Complete       bool                   `json:"complete"`
 	SessionExpires string                 `json:"sessionExpires"`
 	Items          []SnapshotItemResponse `json:"items"`
+}
+
+type snapshotTruncatedResponse struct {
+	Error      string `json:"error"`
+	TotalCount int64  `json:"totalCount"`
+	Limit      int    `json:"limit"`
+	Complete   bool   `json:"complete"`
 }
 
 type OperationDetailResponse struct {
@@ -335,6 +392,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleSnapshot(aw, r, parts[1])
+	case len(parts) == 3 && parts[0] == "runs" && parts[2] == "events":
+		aw.route = "/api/v1/runs/{run}/events"
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			aw.fail(http.StatusMethodNotAllowed, "method_not_allowed")
+			return
+		}
+		s.handleEvents(aw, r, parts[1])
 	case len(parts) == 2 && parts[0] == "operations":
 		aw.route = "/api/v1/operations/{handle}"
 		if r.Method != http.MethodGet {
@@ -479,6 +544,7 @@ func (s *Server) authenticate(r *http.Request) ([32]byte, sessionEntry, bool) {
 func (s *Server) deleteSession(hash [32]byte) {
 	s.mu.Lock()
 	delete(s.sessions, hash)
+	s.cancelSessionStreamsLocked(hash)
 	s.mu.Unlock()
 }
 
@@ -536,6 +602,23 @@ func (s *Server) handleSnapshot(aw *auditWriter, r *http.Request, run string) {
 		aw.fail(http.StatusServiceUnavailable, "store_error")
 		return
 	}
+	if snap.Truncated || !snap.Complete || snap.TotalCount > int64(len(snap.Items)) {
+		// Fail closed without emitting a stream watermark so callers cannot treat
+		// an incomplete queue as complete or advance a future SSE cursor past omitted items.
+		aw.status = http.StatusConflict
+		aw.code = "snapshot_truncated"
+		limit := snap.Limit
+		if limit <= 0 {
+			limit = maxSnapshotItems
+		}
+		writeJSON(aw.w, http.StatusConflict, snapshotTruncatedResponse{
+			Error:      "snapshot_truncated",
+			TotalCount: snap.TotalCount,
+			Limit:      limit,
+			Complete:   false,
+		})
+		return
+	}
 	items := make([]SnapshotItemResponse, 0, len(snap.Items))
 	for _, it := range snap.Items {
 		items = append(items, SnapshotItemResponse{
@@ -549,11 +632,18 @@ func (s *Server) handleSnapshot(aw *auditWriter, r *http.Request, run string) {
 			ActivePolicy: it.ActivePolicy,
 		})
 	}
+	limit := snap.Limit
+	if limit <= 0 {
+		limit = maxSnapshotItems
+	}
 	aw.ok(http.StatusOK, "ok", 0, RunSnapshotResponse{
 		Run:            run,
 		Workspace:      sess.principal.Workspace,
 		Stream:         snap.Stream,
 		Watermark:      snap.Watermark,
+		TotalCount:     snap.TotalCount,
+		Limit:          limit,
+		Complete:       true,
 		SessionExpires: snap.SessionExpires.UTC().Format(time.RFC3339),
 		Items:          items,
 	})

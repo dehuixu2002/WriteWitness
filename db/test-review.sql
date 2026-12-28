@@ -199,6 +199,13 @@ BEGIN
        EXISTS(SELECT FROM journal.review_snapshot('demo','run',65)) THEN
         RAISE EXCEPTION 'review_snapshot scope, bound or watermark mismatch';
     END IF;
+    IF NOT EXISTS(SELECT FROM journal.review_stream_head('demo','run') WHERE last_seq=25 AND total_proposals=8) OR
+       EXISTS(SELECT FROM journal.review_stream_head('foreign','run')) OR
+       (SELECT count(*) FROM journal.review_events('demo','run',20,32)) <> 5 OR
+       EXISTS(SELECT FROM journal.review_events('foreign','run',0,32)) OR
+       EXISTS(SELECT FROM journal.review_events('demo','run',0,33)) THEN
+        RAISE EXCEPTION 'review_events scope, bound or watermark mismatch';
+    END IF;
 END $$;
 RESET ROLE;
 ROLLBACK TO before_claim;

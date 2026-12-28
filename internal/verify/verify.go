@@ -3,6 +3,7 @@ package verify
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -59,6 +60,37 @@ type Change struct {
 	Visibility string `json:"visibility,omitempty"`
 	// An empty SQL value is evidence. An absent field in a JSON projection is not.
 	knownEmptyBody bool
+}
+
+type changeWire struct {
+	ID         string  `json:"changeId"`
+	Operation  string  `json:"operation"`
+	Kind       string  `json:"kind"`
+	NoteID     string  `json:"noteId,omitempty"`
+	Ticket     string  `json:"ticket,omitempty"`
+	Body       *string `json:"body,omitempty"`
+	Visibility string  `json:"visibility,omitempty"`
+}
+
+func (c Change) MarshalJSON() ([]byte, error) {
+	w := changeWire{ID: c.ID, Operation: c.Operation, Kind: c.Kind, NoteID: c.NoteID, Ticket: c.Ticket, Visibility: c.Visibility}
+	if c.Body != "" || c.knownEmptyBody {
+		b := c.Body
+		w.Body = &b
+	}
+	return json.Marshal(w)
+}
+
+func (c *Change) UnmarshalJSON(data []byte) error {
+	var w changeWire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	*c = Change{ID: w.ID, Operation: w.Operation, Kind: w.Kind, NoteID: w.NoteID, Ticket: w.Ticket, Visibility: w.Visibility}
+	if w.Body != nil {
+		c.ObserveBody(*w.Body)
+	}
+	return nil
 }
 
 func (c *Change) ObserveBody(value string) {

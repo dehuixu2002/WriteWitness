@@ -92,7 +92,7 @@ if __name__ == "__main__":
     for name in ("init", "run-ww", "passwd", "group"):
         dest = name if name in {"init", "run-ww"} else "etc/" + name
         add(dest, stat.S_IFREG | 0o755, (HERE / name).read_bytes())
-    for name in ("db/init.sql", "db/review-checks.sh", "db/native-smoke.sh", "db/checks.sh",
+    for name in ("db/init.sql", "db/review-checks.sh", "db/fence-checks.sh", "db/native-smoke.sh", "db/checks.sh",
                  "db/test-boundary.sql", "db/test-journal.sql", "db/test-review.sql", "db/test-ticket.sql",
                  "db/sql/events.sql", "db/sql/dispatch.sql", "db/sql/review.sql", "db/sql/journal.sql", "db/sql/ticket.sql", "db/sql/roles.sql", "db/sql/databases.sql"):
         add("ww/" + name, stat.S_IFREG | 0o644, (ROOT / name).read_bytes())

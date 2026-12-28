@@ -67,7 +67,9 @@ BEGIN
            (actor<>'ww_reviewer' AND (
                has_function_privilege(actor,'journal.acknowledge(uuid,integer)','EXECUTE') OR
                has_function_privilege(actor,'journal.active_reviewer(text)','EXECUTE') OR
-               has_function_privilege(actor,'journal.review_snapshot(text,text,integer)','EXECUTE'))) THEN
+               has_function_privilege(actor,'journal.review_snapshot(text,text,integer)','EXECUTE') OR
+               has_function_privilege(actor,'journal.review_stream_head(text,text)','EXECUTE') OR
+               has_function_privilege(actor,'journal.review_events(text,text,bigint,integer)','EXECUTE'))) THEN
             RAISE EXCEPTION 'unexpected recovery privilege';
         END IF;
         IF actor<>'ww_gateway' AND (

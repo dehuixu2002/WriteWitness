@@ -17,6 +17,19 @@ jobs:
         with:
           node-version: '24'
       - run: make validate
-      - run: make db-config db-smoke
+      - name: Run first fresh Compose volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          make db-config db-smoke 2>&1 | tee "$RUNNER_TEMP/ww-run1.log"
+          grep -E '^(WW_WALK |WW_HISTORY |--- PASS: Test(OperatorAPI|AttributionAndFinality|CrashRecovery) |PASS: (WW-14 late-reader fencing|live TypeScript client))' "$RUNNER_TEMP/ww-run1.log" > "$RUNNER_TEMP/ww-ci-summary.txt"
+          rm -f "$RUNNER_TEMP/ww-run1.log"
       - name: Verify another fresh Compose volume
-        run: make db-smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          make db-smoke 2>&1 | tee "$RUNNER_TEMP/ww-run2.log"
+          grep -E '^(WW_WALK |WW_HISTORY |--- PASS: Test(OperatorAPI|AttributionAndFinality|CrashRecovery) |PASS: (WW-14 late-reader fencing|live TypeScript client))' "$RUNNER_TEMP/ww-run2.log" >> "$RUNNER_TEMP/ww-ci-summary.txt"
+          rm -f "$RUNNER_TEMP/ww-run2.log"
+      - name: Compare both Compose walkthroughs and replay all 32 snapshots
+        run: node scripts/verify-ci-runs.mjs "$RUNNER_TEMP/ww-ci-summary.txt"

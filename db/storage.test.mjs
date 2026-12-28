@@ -228,3 +228,31 @@ test("background provenance stays distinct from operation rows and hides when ma
     })
   })
 })
+
+test("review_snapshot reports total_count across 0, 64 and 65 proposals without hiding truncation", async () => {
+  await withFreshDatabase(async db => {
+    for (const file of ["journal", "review", "events", "dispatch"]) await db.exec(await sql("sql/" + file))
+    await db.query(`INSERT INTO journal.reviewers(login,workspace,expires_at)
+      VALUES (session_user,'demo',clock_timestamp()+interval '10 minutes')`)
+    await db.exec("SET ROLE ww_reviewer")
+    assert.equal((await db.query(`SELECT * FROM journal.review_snapshot('demo','empty',64)`)).rows.length, 0)
+    await db.exec("RESET ROLE")
+    await db.query(`INSERT INTO journal.proposals(workspace,run_id,task,slot,binding,payload,expires_at)
+      SELECT 'demo','r64','t','s-'||i,'{}'::bytea,'{}'::bytea,clock_timestamp()+make_interval(secs=>60+i)
+      FROM generate_series(1,64) i`)
+    await db.query(`INSERT INTO journal.proposals(workspace,run_id,task,slot,binding,payload,expires_at)
+      SELECT 'demo','r65','t','s-'||i,'{}'::bytea,'{}'::bytea,clock_timestamp()+make_interval(secs=>60+i)
+      FROM generate_series(1,65) i`)
+    await db.exec("SET ROLE ww_reviewer")
+    const r64 = (await db.query(`SELECT * FROM journal.review_snapshot('demo','r64',64)`)).rows
+    assert.equal(r64.length, 64)
+    assert.equal(Number(r64[0].watermark), 128)
+    assert.equal(Number(r64[0].total_count), 64)
+    const r65 = (await db.query(`SELECT * FROM journal.review_snapshot('demo','r65',64)`)).rows
+    assert.equal(r65.length, 64)
+    assert.equal(Number(r65[0].watermark), 130)
+    assert.equal(Number(r65[0].total_count), 65)
+    assert.equal((await db.query(`SELECT * FROM journal.review_snapshot('foreign','r65',64)`)).rows.length, 0)
+    assert.equal((await db.query(`SELECT * FROM journal.review_snapshot('demo','r65',65)`)).rows.length, 0)
+  })
+})

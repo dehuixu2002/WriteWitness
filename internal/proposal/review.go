@@ -3,6 +3,7 @@ package proposal
 import (
 	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -97,12 +98,18 @@ type SnapshotItem struct {
 type RunSnapshot struct {
 	Stream         string
 	Watermark      int64
+	TotalCount     int64
+	Limit          int
+	Complete       bool
+	Truncated      bool
 	SessionExpires time.Time
 	Items          []SnapshotItem
 }
 
 // ReviewSnapshot reads the redacted queue summary and stream watermark for one
 // workspace and run inside a single read-only repeatable-read transaction.
+// If total_count exceeds limit, Stream, Watermark and Items are withheld so
+// callers cannot treat a truncated view as complete or advance past omitted rows.
 func ReviewSnapshot(ctx context.Context, reviewer *pgx.Conn, workspace, run string, limit int) (RunSnapshot, error) {
 	if reviewer == nil || !identifier.MatchString(workspace) || !identifier.MatchString(run) || limit < 1 || limit > 64 {
 		return RunSnapshot{}, ErrInvalid
@@ -117,23 +124,30 @@ func ReviewSnapshot(ctx context.Context, reviewer *pgx.Conn, workspace, run stri
 		_ = tx.Rollback(cleanup)
 	}()
 	var expires *time.Time
-	if err := tx.QueryRow(ctx, "SELECT journal.active_reviewer($1)", workspace).Scan(&expires); err != nil || expires == nil {
+	if err := tx.QueryRow(ctx, "SELECT journal.active_reviewer($1)", workspace).Scan(&expires); err != nil {
+		return RunSnapshot{}, ErrStore
+	}
+	if expires == nil {
 		return RunSnapshot{}, ErrUnavailable
 	}
-	rows, err := tx.Query(ctx, `SELECT stream_id::text,watermark,handle::text,version,state,disposition,
+	rows, err := tx.Query(ctx, `SELECT stream_id::text,watermark,total_count,handle::text,version,state,disposition,
 		task,slot,expires_at,active_epoch FROM journal.review_snapshot($1,$2,$3)`, workspace, run, limit)
 	if err != nil {
 		return RunSnapshot{}, ErrStore
 	}
 	defer rows.Close()
-	snap := RunSnapshot{SessionExpires: *expires, Items: []SnapshotItem{}}
+	snap := RunSnapshot{Limit: limit, Complete: true, SessionExpires: *expires, Items: []SnapshotItem{}}
 	for rows.Next() {
 		var stream *string
 		var watermark *int64
+		var total int64
 		var item SnapshotItem
-		if err := rows.Scan(&stream, &watermark, &item.Operation, &item.Version, &item.State, &item.Disposition,
+		if err := rows.Scan(&stream, &watermark, &total, &item.Operation, &item.Version, &item.State, &item.Disposition,
 			&item.Task, &item.Slot, &item.ExpiresAt, &item.ActivePolicy); err != nil {
 			return RunSnapshot{}, ErrStore
+		}
+		if total > snap.TotalCount {
+			snap.TotalCount = total
 		}
 		if stream != nil && watermark != nil {
 			snap.Stream = *stream
@@ -144,5 +158,93 @@ func ReviewSnapshot(ctx context.Context, reviewer *pgx.Conn, workspace, run stri
 	if rows.Err() != nil {
 		return RunSnapshot{}, ErrStore
 	}
+	if snap.TotalCount > int64(len(snap.Items)) || snap.TotalCount > int64(limit) {
+		return RunSnapshot{
+			TotalCount:     snap.TotalCount,
+			Limit:          limit,
+			Complete:       false,
+			Truncated:      true,
+			SessionExpires: *expires,
+			Items:          []SnapshotItem{},
+		}, nil
+	}
 	return snap, nil
+}
+
+type ReviewEvent struct {
+	Seq        int64
+	Operation  string
+	Stage      int
+	Kind       string
+	OccurredUS int64
+	Window     string
+	Changes    int
+	Reason     string
+}
+
+type ReviewEventBatch struct {
+	Stream         string
+	LastSeq        int64
+	TotalProposals int64
+	Events         []ReviewEvent
+}
+
+// ReviewEvents reads the stream head, proposal count and a bounded ordered slice
+// of redacted events after afterSeq in one read-only repeatable-read snapshot.
+func ReviewEvents(ctx context.Context, reviewer *pgx.Conn, workspace, run string, afterSeq int64, limit int) (ReviewEventBatch, error) {
+	if reviewer == nil || !identifier.MatchString(workspace) || !identifier.MatchString(run) || afterSeq < 0 || limit < 1 || limit > 32 {
+		return ReviewEventBatch{}, ErrInvalid
+	}
+	tx, err := reviewer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return ReviewEventBatch{}, ErrStore
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		_ = tx.Rollback(cleanup)
+	}()
+	var stream *string
+	var lastSeq *int64
+	var total int64
+	err = tx.QueryRow(ctx, `SELECT stream_id::text,last_seq,total_proposals FROM journal.review_stream_head($1,$2)`, workspace, run).
+		Scan(&stream, &lastSeq, &total)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ReviewEventBatch{}, ErrUnavailable
+	}
+	if err != nil {
+		return ReviewEventBatch{}, ErrStore
+	}
+	batch := ReviewEventBatch{TotalProposals: total, Events: []ReviewEvent{}}
+	if stream != nil && lastSeq != nil {
+		batch.Stream = *stream
+		batch.LastSeq = *lastSeq
+	}
+	if batch.Stream == "" || batch.LastSeq <= afterSeq || total > 64 {
+		return batch, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT stream_id::text,last_seq,seq,handle::text,stage,kind,
+		occurred_us,window_state,changes,reason FROM journal.review_events($1,$2,$3,$4)`,
+		workspace, run, afterSeq, limit)
+	if err != nil {
+		return ReviewEventBatch{}, ErrStore
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rowStream string
+		var rowLast int64
+		var e ReviewEvent
+		if err := rows.Scan(&rowStream, &rowLast, &e.Seq, &e.Operation, &e.Stage, &e.Kind,
+			&e.OccurredUS, &e.Window, &e.Changes, &e.Reason); err != nil {
+			return ReviewEventBatch{}, ErrStore
+		}
+		if rowStream != batch.Stream || rowLast != batch.LastSeq {
+			return ReviewEventBatch{}, ErrStore
+		}
+		batch.Events = append(batch.Events, e)
+	}
+	if rows.Err() != nil {
+		return ReviewEventBatch{}, ErrStore
+	}
+	return batch, nil
 }

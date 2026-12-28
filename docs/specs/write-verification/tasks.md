@@ -1,8 +1,8 @@
 # Implementation plan · Write verification
 
-The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. The interactive operator UI is pending.
+The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. WW-14 built the separate operator console (`web/dist-operator/operator.html`); WW-15 added the bounded SSE stream (`GET /api/v1/runs/{run}/events`) and client live-update toggle; the evidence timeline (WW-16) remains pending.
 
-See the [validation record](../../validation.md). The next feature is WW-15. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). The next feature is WW-16. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -121,10 +121,11 @@ See the [validation record](../../validation.md). The next feature is WW-15. WW-
   - P0 · 5 h · Requires WW-13
   - _Requirements: 8.1, 8.2, 8.4_
 
-- [ ] 15. WW-15 · Stream status and backfill
+- [x] 15. WW-15 · Stream status and backfill
   - Add snapshot watermark, bounded SSE subscriber, heartbeat and resume/reset paths.
   - Acceptance — Disconnecting and reconnecting yields the same materialized view as a fresh snapshot.
   - Test — Simulate duplicate frames, gap, expired cursor, stale revision, unauthorized subscription and slow consumer.
+  - Evidence — `internal/operatorapi/sse.go` serves `GET /api/v1/runs/{run}/events` with `journal.review_stream_head`/`journal.review_events` (granted to `ww_reviewer` only), atomic `batch` frames, heartbeat comments, bounded buffer (`8`), write timeout (`5s`), per-operator cap (`4`, `429`), and explicit `reset` paths (`initial_sync`, `gap`, `cursor_expired`, `cursor_ahead`, `stream_changed`, `snapshot_truncated`). All 6 `internal/operatorapi` tests pass under `-race`; `web/test/stream.test.mjs` and `web/test/operator.test.mjs` (11 pass, 1 skipped) cover duplicate/overlap/gap/stale-revision/reconnect backfill/`snapshot_truncated` pause; two fresh Compose volumes (`TestOperatorAPI` `1.04s`/`1.39s`, `verify-ci-runs.mjs` 32 snapshots) and two fresh isolated guest PostgreSQL 17.12 clusters (`5.90s`/`3.91s`, `WW_GUEST_OK`) verified real TCP backfill, foreign workspace isolation, over-limit `snapshot_truncated`, and logout cancellation.
   - P0 · 4 h · Requires WW-10, WW-13
   - _Requirements: 5.3, 8.3_
 

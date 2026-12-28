@@ -23,6 +23,8 @@ expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT journal.deci
 expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT * FROM journal.decisions;"
 expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT journal.active_reviewer('demo');"
 expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT * FROM journal.review_snapshot('demo','run',8);"
+expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT * FROM journal.review_stream_head('demo','run');"
+expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT * FROM journal.review_events('demo','run',0,8);"
 expect_sql_denied "$a_key" review_a ww_journal "UPDATE journal.proposals SET payload=payload;"
 expect_sql_denied "$a_key" review_a ww_journal "SELECT * FROM journal.decisions;"
 echo "PASS: separate reviewer logins and restricted gateway"

@@ -105,7 +105,11 @@ function makeBackend() {
           disposition: o.disposition || undefined, task: o.task, slot: o.slot,
           expiresAt: o.expiresAt, activePolicy: o.activePolicy,
         }))
-        return jsonRes(200, { run: "ww13-demo", workspace: "demo", stream: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", watermark: 12, sessionExpires: "2026-12-28T05:00:00Z", items })
+        return jsonRes(200, {
+          run: "ww13-demo", workspace: "demo", stream: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", watermark: 12,
+          totalCount: items.length, limit: 64, complete: true,
+          sessionExpires: "2026-12-28T05:00:00Z", items,
+        })
       }
       const opMatch = path.match(/^\/api\/v1\/operations\/([^/]+)$/)
       if (opMatch && method === "GET") {
@@ -171,8 +175,8 @@ async function mount(t, html, fetchImpl) {
   const script = dom.window.document.querySelector("script[type=module]")
   dom.window.eval(script.textContent)
   const doc = dom.window.document
-  const waitFor = async (fn, label) => {
-    for (let i = 0; i < 60; i++) {
+  const waitFor = async (fn, label, maxTries = 60) => {
+    for (let i = 0; i < maxTries; i++) {
       const val = fn()
       if (val) return val
       await wait(10)
@@ -202,7 +206,7 @@ async function mount(t, html, fetchImpl) {
 test("offline report and operator bundles stay cleanly separated", async () => {
   const reportHtml = await readFile(new URL("../dist/index.html", import.meta.url), "utf8")
   const opHtml = await readFile(new URL("../dist-operator/operator.html", import.meta.url), "utf8")
-  assert.doesNotMatch(reportHtml, /\/api\/v1\/|ww_session|csrfToken|enrollment-token/)
+  assert.doesNotMatch(reportHtml, /\/api\/v1\/|\/events|Last-Event-ID|ww_session|csrfToken|enrollment-token/)
   assert.doesNotMatch(opHtml, /ww_secret_sentinel|tok-a|csrf-a|Reviewed/)
   const dom = new JSDOM(opHtml, { runScripts: "outside-only" })
   try {
@@ -302,4 +306,198 @@ test("two browser contexts compete safely, lost reply verifies via GET, keyboard
   await a.click(signOut)
   await a.waitFor(() => a.doc.querySelector("#enrollment-token"), "A signed out")
   assert.equal(a.doc.querySelector('[data-testid="note-body"]'), null)
+})
+
+test("switching selection, fetch errors, empty run or refreshed status never posts to a stale card", async t => {
+  const html = await readFile(new URL("../dist-operator/operator.html", import.meta.url), "utf8")
+  const runCases = [
+    { name: "slow-detail-B", mode: "slow" },
+    { name: "detail-B-503", mode: "error503" },
+    { name: "empty-run", mode: "emptyRun" },
+    { name: "refreshed-denied-A", mode: "deniedA" },
+  ]
+  for (const tc of runCases) {
+    await t.test(tc.name, async st => {
+      const backend = makeBackend()
+      backend.ops.get(OP1).body = "Reviewed"
+      const base = backend.client("a")
+      const postsToA = []
+      let releaseB
+      let blockB = false
+      let failB503 = false
+      const fetchWrap = async (url, init = {}) => {
+        const path = String(url)
+        const method = (init.method || "GET").toUpperCase()
+        if (method === "POST" && path === `/api/v1/operations/${OP1}/decision`) {
+          postsToA.push(init.body)
+        }
+        if (method === "GET" && path === `/api/v1/operations/${OP2}` && blockB) {
+          await new Promise(resolve => { releaseB = resolve })
+        }
+        if (method === "GET" && path === `/api/v1/operations/${OP2}` && failB503) {
+          return new Response(JSON.stringify({ error: "store_error" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          })
+        }
+        if (method === "GET" && path === "/api/v1/runs/ww13-empty/snapshot") {
+          return new Response(JSON.stringify({
+            run: "ww13-empty", workspace: "demo", stream: "", watermark: 0,
+            totalCount: 0, limit: 64, complete: true,
+            sessionExpires: "2026-12-28T05:00:00Z", items: [],
+          }), { status: 200, headers: { "Content-Type": "application/json" } })
+        }
+        return base.fetchImpl(url, init)
+      }
+      const ui = await mount(st, html, fetchWrap)
+      await ui.signIn("tok-a")
+      assert.equal(ui.doc.querySelector('[data-testid="note-body"]').textContent, "Reviewed")
+
+      const approveBtn = () => [...ui.doc.querySelectorAll(".actions button")].find(el => el.textContent.includes("Approve"))
+      if (tc.mode === "slow") {
+        blockB = true
+        ui.doc.querySelectorAll(".queue-list button")[1].click()
+        await wait(20)
+        approveBtn()?.click()
+        await wait(20)
+        releaseB?.()
+        await wait(30)
+      } else if (tc.mode === "error503") {
+        failB503 = true
+        await ui.click(ui.doc.querySelectorAll(".queue-list button")[1])
+        await wait(20)
+        approveBtn()?.click()
+        await wait(30)
+      } else if (tc.mode === "emptyRun") {
+        const runEl = ui.doc.querySelector("#run-filter")
+        const setter = Object.getOwnPropertyDescriptor(ui.dom.window.HTMLInputElement.prototype, "value").set
+        setter.call(runEl, "ww13-empty")
+        runEl.dispatchEvent(new ui.dom.window.Event("input", { bubbles: true }))
+        ui.doc.querySelector(".run-form").dispatchEvent(new ui.dom.window.Event("submit", { bubbles: true, cancelable: true }))
+        await ui.waitFor(() => ui.doc.querySelector(".empty"), "empty run queue")
+        approveBtn()?.click()
+        await wait(30)
+      } else if (tc.mode === "deniedA") {
+        backend.ops.get(OP1).version = 2
+        backend.ops.get(OP1).state = "DENIED"
+        const refreshBtn = [...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Refresh")
+        await ui.click(refreshBtn)
+        await wait(10)
+        approveBtn()?.click()
+        await wait(30)
+      }
+      assert.equal(postsToA.length, 0, `${tc.name} sent ${postsToA.length} unexpected POST(s) to OP1`)
+    })
+  }
+})
+
+test("stale-context guard blocks acknowledgement posts and handles snapshot_truncated", async t => {
+  const html = await readFile(new URL("../dist-operator/operator.html", import.meta.url), "utf8")
+  const backend = makeBackend()
+  const base = backend.client("a")
+  const ackPosts = []
+  let failNextB = false
+  let truncateRun = false
+  const fetchWrap = async (url, init = {}) => {
+    const path = String(url)
+    const method = (init.method || "GET").toUpperCase()
+    if (method === "POST" && path.endsWith("/acknowledgement")) ackPosts.push(path)
+    if (method === "GET" && path === `/api/v1/operations/${OP2}` && failNextB) {
+      return new Response(JSON.stringify({ error: "store_error" }), { status: 503, headers: { "Content-Type": "application/json" } })
+    }
+    if (method === "GET" && path === "/api/v1/runs/ww13-over/snapshot" && truncateRun) {
+      return new Response(JSON.stringify({ error: "snapshot_truncated", totalCount: 65, limit: 64, complete: false }), {
+        status: 409, headers: { "Content-Type": "application/json" },
+      })
+    }
+    return base.fetchImpl(url, init)
+  }
+  const ui = await mount(t, html, fetchWrap)
+  await ui.signIn("tok-a")
+  await ui.click(ui.doc.querySelectorAll(".queue-list button")[4])
+  await ui.waitFor(() => ui.doc.querySelector(".detail-head")?.textContent.includes("REVIEW REQUIRED"), "OP5 loaded")
+  failNextB = true
+  await ui.click(ui.doc.querySelectorAll(".queue-list button")[1])
+  await ui.waitFor(() => ui.doc.querySelector("#op-title")?.textContent === "Unable to load operation details", "OP2 error")
+  assert.equal(ui.doc.querySelectorAll(".actions button").length, 0)
+  assert.equal(ackPosts.length, 0)
+
+  truncateRun = true
+  const runEl = ui.doc.querySelector("#run-filter")
+  const setter = Object.getOwnPropertyDescriptor(ui.dom.window.HTMLInputElement.prototype, "value").set
+  setter.call(runEl, "ww13-over")
+  runEl.dispatchEvent(new ui.dom.window.Event("input", { bubbles: true }))
+  ui.doc.querySelector(".run-form").dispatchEvent(new ui.dom.window.Event("submit", { bubbles: true, cancelable: true }))
+  await ui.waitFor(() => ui.doc.querySelector('[data-testid="status-banner"]')?.textContent.includes("64-item snapshot limit"), "truncated banner")
+  assert.equal(ui.doc.querySelectorAll(".queue-list button").length, 0)
+  assert.equal(ui.doc.querySelector('[data-testid="note-body"]'), null)
+  assert.equal(ackPosts.length, 0)
+})
+
+test("live updates backfill on reconnect, reset on expiry and pause on snapshot_truncated", async t => {
+  const html = await readFile(new URL("../dist-operator/operator.html", import.meta.url), "utf8")
+  const backend = makeBackend()
+  const base = backend.client("a")
+  const STREAM = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  const lastIDs = []
+  let watermark = 12
+  let streamCall = 0
+  let postCount = 0
+  const enc = new TextEncoder()
+  const sseRes = chunks => {
+    const body = new ReadableStream({
+      start(ctrl) {
+        for (const c of chunks) ctrl.enqueue(enc.encode(c))
+        ctrl.close()
+      },
+    })
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } })
+  }
+  const fetchWrap = async (url, init = {}) => {
+    const path = String(url)
+    const method = (init.method || "GET").toUpperCase()
+    const headers = new Headers(init.headers || {})
+    if (method === "POST" && path.includes("/operations/")) postCount++
+    if (method === "GET" && path === "/api/v1/runs/ww13-demo/snapshot") {
+      const r = await base.fetchImpl(url, init)
+      const data = await r.json()
+      data.watermark = watermark
+      return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } })
+    }
+    if (method === "GET" && path === "/api/v1/runs/ww13-demo/events") {
+      lastIDs.push(headers.get("Last-Event-ID") || "")
+      streamCall++
+      if (streamCall === 1) {
+        watermark = 13
+        backend.ops.get(OP1).version = 2
+        backend.ops.get(OP1).state = "APPROVED"
+        return sseRes([
+          `id: ${STREAM}:13\nevent: batch\ndata: ${JSON.stringify({ stream: STREAM, fromSeq: 13, toSeq: 13, events: [{ seq: 13, operation: OP1, stage: 3, kind: "review.approved", occurredUs: 100, window: "", changes: -1, reason: "" }] })}\n\n`,
+        ])
+      }
+      if (streamCall === 2) {
+        return sseRes([
+          `event: reset\ndata: ${JSON.stringify({ reason: "cursor_expired", stream: STREAM, watermark: 13 })}\n\n`,
+        ])
+      }
+      return sseRes([
+        `event: reset\ndata: ${JSON.stringify({ reason: "snapshot_truncated", totalCount: 65, limit: 64 })}\n\n`,
+      ])
+    }
+    return base.fetchImpl(url, init)
+  }
+  const ui = await mount(t, html, fetchWrap)
+  await ui.signIn("tok-a")
+  assert.match(ui.doc.querySelector(".watermark").textContent, /seq 12 · paused/)
+  assert.equal(streamCall, 0)
+
+  const liveBtn = [...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Live updates")
+  await ui.click(liveBtn)
+  await ui.waitFor(() => ui.doc.querySelector('[data-testid="status-banner"]')?.textContent.includes("Live updates paused"), "truncated live pause", 200)
+  assert.equal(lastIDs[0], `${STREAM}:12`)
+  assert.equal(lastIDs[1], `${STREAM}:13`)
+  assert.equal(lastIDs[2], `${STREAM}:13`)
+  assert.equal(ui.doc.querySelectorAll(".queue-list button").length, 0)
+  assert.equal(ui.doc.querySelector('[data-testid="note-body"]'), null)
+  assert.equal(postCount, 0)
 })

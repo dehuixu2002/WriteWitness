@@ -201,6 +201,8 @@ SQL
   echo "PASS: WW-12 attribution, pagination, delayed commit, lock contention and blindness"
 fi
 
+. ./fence-checks.sh
+
 operator_binary=${WW_OPERATOR_TEST:-../bin/operator.test}
 if [ -n "${WW_OPERATOR_TEST:-}" ] && [ ! -x "$operator_binary" ]; then
   echo "Missing operator API integration test" >&2
@@ -210,13 +212,34 @@ if [ -x "$operator_binary" ]; then
   output=$(env -i PATH="$PATH" LC_ALL=C PGHOST="$PGHOST" PGPORT="$PGPORT" \
     PGUSER=service_gateway PGDATABASE=ww_journal PGPASSWORD="$gateway_key" \
     WW_TEST_REVIEW="$a_key" WW_TEST_REVIEW_B="$b_key" WW_TEST_FOREIGN_REVIEW="$c_key" \
+    WW_ACK_HANDLE="$ack_op" WW_RUN_64="ww14-64" WW_RUN_65="ww14-65" \
     "$operator_binary" -test.v -test.run '^TestOperatorAPI$') || { echo "$output"; exit 1; }
   echo "$output"
   echo "$output" | grep -q "^--- PASS: TestOperatorAPI "
-  assert_query "$owner_key" ww_owner ww_journal '1|3|0|2' \
+  assert_query "$owner_key" ww_owner ww_journal '1|3|0|2|UNKNOWN|acknowledged|5|8' \
     "SELECT (SELECT count(*) FROM journal.decisions d JOIN journal.proposals p USING(handle) WHERE p.run_id='ww13-demo'),
       (SELECT last_seq FROM journal.streams WHERE workspace='demo' AND run_id='ww13-demo'),
       (SELECT count(*) FROM journal.decisions d JOIN journal.proposals p USING(handle) WHERE p.run_id='ww13-foreign'),
-      (SELECT last_seq FROM journal.streams WHERE workspace='foreign' AND run_id='ww13-foreign');"
+      (SELECT last_seq FROM journal.streams WHERE workspace='foreign' AND run_id='ww13-foreign'),
+      s.state, s.disposition, s.version,
+      (SELECT last_seq FROM journal.streams WHERE workspace='demo' AND run_id='ww14-ack')
+     FROM journal.proposal_status s WHERE s.handle='$ack_op'::uuid;"
   echo "PASS: WW-13 scoped operator API with separate reviewer logins"
+  if [ "${WW_LIVE_ENABLE:-0}" = "1" ]; then
+    rm -f /tmp/ww-live-ready.json /tmp/ww-live-stop
+    live_out=$(env -i PATH="$PATH" LC_ALL=C PGHOST="$PGHOST" PGPORT="$PGPORT" \
+      PGUSER=service_gateway PGDATABASE=ww_journal PGPASSWORD="$gateway_key" \
+      WW_TEST_REVIEW="$a_key" WW_TEST_REVIEW_B="$b_key" \
+      WW_LIVE_SERVE_ADDR="0.0.0.0:18443" WW_LIVE_PUBLIC_HOST="127.0.0.1:$WW_LIVE_HOST_PORT" \
+      WW_LIVE_READY_FILE="/tmp/ww-live-ready.json" WW_LIVE_STOP_FILE="/tmp/ww-live-stop" \
+      WW_TS_ACK_HANDLE="$ts_ack_op" WW_RUN_64="ww14-64" WW_RUN_65="ww14-65" \
+      "$operator_binary" -test.v -test.run '^TestOperatorAPILiveServe$') || { rm -f /tmp/ww-live-ready.json /tmp/ww-live-stop; echo "$live_out"; exit 1; }
+    rm -f /tmp/ww-live-ready.json /tmp/ww-live-stop
+    echo "$live_out"
+    echo "$live_out" | grep -q "^--- PASS: TestOperatorAPILiveServe "
+    assert_query "$owner_key" ww_owner ww_journal 'UNKNOWN|acknowledged|5|8' \
+      "SELECT s.state, s.disposition, s.version,
+         (SELECT last_seq FROM journal.streams WHERE workspace='demo' AND run_id='ww14-ts-ack')
+       FROM journal.proposal_status s WHERE s.handle='$ts_ack_op'::uuid;"
+  fi
 fi

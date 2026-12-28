@@ -1,3 +1,5 @@
+import type { StreamBatch, StreamReset } from "./stream"
+
 export interface SessionInfo {
   csrfToken: string
   operator: string
@@ -21,6 +23,9 @@ export interface RunSnapshot {
   workspace: string
   stream: string
   watermark: number
+  totalCount: number
+  limit: number
+  complete: boolean
   sessionExpires: string
   items: SnapshotItem[]
 }
@@ -171,4 +176,82 @@ export async function submitAcknowledgement(
   })
   const result = (await res.json()) as AcknowledgementResult
   return { result, etag: res.headers.get("ETag") || `"${result.version}"` }
+}
+
+export interface StreamHandlers {
+  onBatch: (batch: StreamBatch) => void
+  onReset: (reset: StreamReset) => void
+  onHeartbeat?: () => void
+}
+
+export async function subscribeRunEvents(
+  run: string,
+  lastEventID: string,
+  signal: AbortSignal,
+  handlers: StreamHandlers,
+): Promise<void> {
+  const headers: Record<string, string> = { Accept: "text/event-stream" }
+  if (lastEventID) headers["Last-Event-ID"] = lastEventID
+  const res = await request(`/api/v1/runs/${encodeURIComponent(run)}/events`, {
+    method: "GET",
+    headers,
+    signal,
+  })
+  const body = res.body
+  if (!body) {
+    throw new ApiError(res.status, "stream_unavailable")
+  }
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ""
+  const dispatch = (block: string) => {
+    let event = ""
+    const dataLines: string[] = []
+    for (const rawLine of block.split("\n")) {
+      if (rawLine.startsWith(":")) {
+        handlers.onHeartbeat?.()
+        continue
+      }
+      if (rawLine.startsWith("event:")) {
+        event = rawLine.slice(6).trim()
+      } else if (rawLine.startsWith("data:")) {
+        dataLines.push(rawLine.slice(5).trimStart())
+      }
+    }
+    if (!event || dataLines.length === 0) return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(dataLines.join("\n"))
+    } catch {
+      handlers.onReset({ reason: "invalid_frame" })
+      return
+    }
+    if (event === "batch") {
+      handlers.onBatch(parsed as StreamBatch)
+    } else if (event === "reset") {
+      handlers.onReset(parsed as StreamReset)
+    }
+  }
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n")
+      let sep = buf.indexOf("\n\n")
+      while (sep !== -1) {
+        const block = buf.slice(0, sep)
+        buf = buf.slice(sep + 2)
+        if (block.trim().length > 0) dispatch(block)
+        sep = buf.indexOf("\n\n")
+      }
+    }
+    const tail = (buf + decoder.decode()).replace(/\r\n/g, "\n").trim()
+    if (tail.length > 0) dispatch(tail)
+  } finally {
+    try {
+      await reader.cancel()
+    } catch {
+      // Stream may already be closed or aborted.
+    }
+  }
 }

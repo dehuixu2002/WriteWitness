@@ -91,3 +91,16 @@ func (p *PostgresReviewer) Acknowledge(ctx context.Context, _ string, handle str
 	}
 	return res, nil
 }
+
+func (p *PostgresReviewer) Events(ctx context.Context, workspace, run string, afterSeq int64, limit int) (proposal.ReviewEventBatch, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	batch, err := proposal.ReviewEvents(ctx, p.conn, workspace, run, afterSeq, limit)
+	if err != nil {
+		if errors.Is(err, proposal.ErrUnavailable) {
+			return proposal.ReviewEventBatch{}, ErrUnavailable
+		}
+		return proposal.ReviewEventBatch{}, ErrStore
+	}
+	return batch, nil
+}

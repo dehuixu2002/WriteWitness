@@ -170,11 +170,12 @@ GRANT EXECUTE ON FUNCTION journal.active_reviewer(text) TO ww_reviewer;
 
 -- Read a redacted run queue summary and its stream watermark in one statement.
 -- Callers cannot select another workspace or read private note bodies here.
+-- total_count exposes overflow beyond batch (64 proposals * 2 creation events = 128).
 CREATE FUNCTION journal.review_snapshot(ws text, rid text, batch integer DEFAULT 64)
-RETURNS TABLE(stream_id uuid, watermark bigint, handle uuid, version integer, state text,
+RETURNS TABLE(stream_id uuid, watermark bigint, total_count bigint, handle uuid, version integer, state text,
     disposition text, task text, slot text, expires_at timestamptz, active_epoch bigint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-    SELECT s.stream_id,s.last_seq,p.handle,ps.version,ps.state,ps.disposition,
+    SELECT s.stream_id,s.last_seq,count(*) OVER (),p.handle,ps.version,ps.state,ps.disposition,
            p.task,p.slot,p.expires_at,h.epoch
     FROM journal.reviewers r
     JOIN journal.proposals p ON p.workspace=r.workspace AND p.run_id=rid
@@ -188,6 +189,36 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION journal.review_snapshot(text,text,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION journal.review_snapshot(text,text,integer) TO ww_reviewer;
+
+-- Stream head and proposal count for ww_reviewer SSE backfill and reset checks.
+CREATE FUNCTION journal.review_stream_head(ws text, rid text)
+RETURNS TABLE(stream_id uuid, last_seq bigint, total_proposals bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+    SELECT s.stream_id, s.last_seq,
+           (SELECT count(*) FROM journal.proposals p WHERE p.workspace=r.workspace AND p.run_id=rid)
+    FROM journal.reviewers r
+    LEFT JOIN journal.streams s ON s.workspace=r.workspace AND s.run_id=rid
+    WHERE r.login=session_user AND r.workspace=ws AND r.expires_at>clock_timestamp()
+$$;
+REVOKE ALL ON FUNCTION journal.review_stream_head(text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION journal.review_stream_head(text,text) TO ww_reviewer;
+
+-- Redacted ordered events after after_seq for the authenticated reviewer's workspace.
+CREATE FUNCTION journal.review_events(ws text, rid text, after_seq bigint, page_size integer)
+RETURNS TABLE(stream_id uuid, last_seq bigint, seq bigint, handle uuid, stage smallint,
+    kind text, occurred_us bigint, window_state text, changes smallint, reason text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+    SELECT s.stream_id,s.last_seq,e.seq,e.handle,e.stage,e.kind,e.occurred_us,e.window_state,e.changes,e.reason
+    FROM journal.reviewers r
+    JOIN journal.streams s ON s.workspace=r.workspace AND s.run_id=rid
+    JOIN journal.events e ON e.stream_id=s.stream_id
+    WHERE r.login=session_user AND r.workspace=ws AND r.expires_at>clock_timestamp()
+      AND after_seq>=0 AND page_size BETWEEN 1 AND 32 AND e.seq>after_seq
+    ORDER BY e.seq
+    LIMIT greatest(0,least(page_size,32))
+$$;
+REVOKE ALL ON FUNCTION journal.review_events(text,text,bigint,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION journal.review_events(text,text,bigint,integer) TO ww_reviewer;
 
 CREATE FUNCTION journal.claim_dispatch(op uuid, enrolled bytea, original_run uuid)
 RETURNS bytea LANGUAGE plpgsql SECURITY DEFINER
