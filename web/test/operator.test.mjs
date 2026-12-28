@@ -1,0 +1,305 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
+import { setTimeout as wait } from "node:timers/promises"
+import { JSDOM } from "jsdom"
+
+const OP1 = "11111111-1111-4111-8111-111111111111"
+const OP2 = "22222222-2222-4222-8222-222222222222"
+const OP3 = "33333333-3333-4333-8333-333333333333"
+const OP4 = "44444444-4444-4444-8444-444444444444"
+const OP5 = "55555555-5555-4555-8555-555555555555"
+
+function makeBackend() {
+  const ops = new Map([
+    [OP1, {
+      operation: OP1, version: 1, state: "PENDING", disposition: "",
+      task: "slot-a", slot: "one", ticket: "T-42", visibility: "internal", body: "Checked ",
+      expiresAt: "2026-12-28T05:00:00Z", activePolicy: 7,
+    }],
+    [OP2, {
+      operation: OP2, version: 1, state: "PENDING", disposition: "",
+      task: "slot-b", slot: "one", ticket: "T-42", visibility: "internal", body: "Checked",
+      expiresAt: "2026-12-28T05:00:00Z", activePolicy: 7,
+    }],
+    [OP3, {
+      operation: OP3, version: 1, state: "EXPIRED", disposition: "",
+      task: "slot-c", slot: "one", ticket: "T-42", visibility: "internal", body: "OldNote",
+      expiresAt: "2026-12-27T01:00:00Z", activePolicy: 7,
+    }],
+    [OP4, {
+      operation: OP4, version: 2, state: "DENIED", disposition: "",
+      task: "slot-d", slot: "one", ticket: "T-99", visibility: "public", body: "Bad",
+      expiresAt: "2026-12-28T05:00:00Z", activePolicy: 7,
+    }],
+    [OP5, {
+      operation: OP5, version: 5, state: "UNKNOWN", disposition: "required",
+      task: "slot-e", slot: "one", ticket: "T-42", visibility: "internal", body: "Unclear",
+      expiresAt: "2026-12-28T05:00:00Z", activePolicy: 7,
+    }],
+  ])
+  const enrollments = new Map([
+    ["tok-a", { operator: "alice", workspace: "demo" }],
+    ["tok-b", { operator: "bob", workspace: "demo" }],
+  ])
+  const sessions = new Map()
+  let postDecisions = 0
+  let dropNextDecision = false
+  let forceUnavailable = ""
+
+  const detailOf = op => ({
+    operation: op.operation,
+    version: op.version,
+    state: op.state,
+    disposition: op.disposition || undefined,
+    sessionExpires: "2026-12-28T05:00:00Z",
+    taskExpires: op.expiresAt,
+    activePolicy: op.activePolicy,
+    enrollment: {
+      workspace: "demo", subject: "alice", role: "assistant", run: "ww13-demo",
+      task: op.task, slot: op.slot, route: "ticket.add_note", toolRevision: "note.v1",
+      verifier: "verifier.v1", targetVersion: 7, policyEpoch: 7, expiresAt: 1798434000,
+    },
+    ticket: op.ticket,
+    visibility: op.visibility,
+    body: op.body,
+    bodyQuoted: JSON.stringify(op.body),
+    bodyBytes: Buffer.byteLength(op.body, "utf8"),
+  })
+
+  const jsonRes = (status, body, extra = {}) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json", ...extra },
+    })
+
+  function client(label) {
+    let sessionId = ""
+    const fetchImpl = async (url, init = {}) => {
+      const path = String(url)
+      const method = (init.method || "GET").toUpperCase()
+      const headers = new Headers(init.headers || {})
+
+      if (path === "/api/v1/session" && method === "POST") {
+        const { token } = JSON.parse(String(init.body || "{}"))
+        const en = enrollments.get(token)
+        if (!en) return jsonRes(401, { error: "unauthorized" })
+        enrollments.delete(token)
+        sessionId = `sess-${label}`
+        const csrf = `csrf-${label}`
+        sessions.set(sessionId, { ...en, csrf })
+        return jsonRes(201, { csrfToken: csrf, operator: en.operator, workspace: en.workspace, expiresAt: "2026-12-28T05:00:00Z" })
+      }
+      const sess = sessions.get(sessionId)
+      if (!sess) return jsonRes(401, { error: "unauthorized" })
+
+      if (path === "/api/v1/session" && method === "DELETE") {
+        if (headers.get("X-CSRF-Token") !== sess.csrf) return jsonRes(403, { error: "invalid_csrf" })
+        sessions.delete(sessionId)
+        sessionId = ""
+        return new Response(null, { status: 204 })
+      }
+      if (path === "/api/v1/runs/ww13-demo/snapshot" && method === "GET") {
+        const items = [...ops.values()].map(o => ({
+          operation: o.operation, version: o.version, state: o.state,
+          disposition: o.disposition || undefined, task: o.task, slot: o.slot,
+          expiresAt: o.expiresAt, activePolicy: o.activePolicy,
+        }))
+        return jsonRes(200, { run: "ww13-demo", workspace: "demo", stream: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", watermark: 12, sessionExpires: "2026-12-28T05:00:00Z", items })
+      }
+      const opMatch = path.match(/^\/api\/v1\/operations\/([^/]+)$/)
+      if (opMatch && method === "GET") {
+        const h = decodeURIComponent(opMatch[1])
+        if (h === forceUnavailable || !ops.has(h)) return jsonRes(404, { error: "unavailable" })
+        const op = ops.get(h)
+        return jsonRes(200, detailOf(op), { ETag: `"${op.version}"` })
+      }
+      const decMatch = path.match(/^\/api\/v1\/operations\/([^/]+)\/decision$/)
+      if (decMatch && method === "POST") {
+        if (headers.get("X-CSRF-Token") !== sess.csrf) return jsonRes(403, { error: "invalid_csrf" })
+        postDecisions++
+        const h = decodeURIComponent(decMatch[1])
+        const op = ops.get(h)
+        if (!op) return jsonRes(404, { error: "unavailable" })
+        if (headers.get("If-Match") !== `"${op.version}"` || op.state !== "PENDING") {
+          return jsonRes(412, { error: "stale" })
+        }
+        const { action } = JSON.parse(String(init.body || "{}"))
+        op.version = 2
+        op.state = action === "approve" ? "APPROVED" : "DENIED"
+        if (dropNextDecision) {
+          dropNextDecision = false
+          throw new TypeError("simulated dropped response after commit")
+        }
+        return jsonRes(200, { operation: h, version: op.version, state: op.state }, { ETag: `"${op.version}"` })
+      }
+      const ackMatch = path.match(/^\/api\/v1\/operations\/([^/]+)\/acknowledgement$/)
+      if (ackMatch && method === "POST") {
+        if (headers.get("X-CSRF-Token") !== sess.csrf) return jsonRes(403, { error: "invalid_csrf" })
+        const h = decodeURIComponent(ackMatch[1])
+        const op = ops.get(h)
+        if (!op) return jsonRes(404, { error: "unavailable" })
+        if (headers.get("If-Match") !== `"${op.version}"` || op.disposition !== "required") {
+          return jsonRes(412, { error: "stale" })
+        }
+        op.version++
+        op.disposition = "acknowledged"
+        return jsonRes(200, { operation: h, version: op.version, state: "UNKNOWN", disposition: "acknowledged" }, { ETag: `"${op.version}"` })
+      }
+      return jsonRes(404, { error: "not_found" })
+    }
+    return { fetchImpl, revoke: () => sessions.delete(sessionId) }
+  }
+
+  return {
+    ops,
+    client,
+    stats: () => ({ postDecisions }),
+    dropNext: () => { dropNextDecision = true },
+    setUnavailable: h => { forceUnavailable = h },
+  }
+}
+
+async function mount(t, html, fetchImpl) {
+  const dom = new JSDOM(html, {
+    url: "http://127.0.0.1:8080/operator.html",
+    runScripts: "outside-only",
+  })
+  t.after(() => dom.window.close())
+  dom.window.fetch = fetchImpl
+  // Avoid React act noise from missing Request/Response globals in older jsdom contexts.
+  const script = dom.window.document.querySelector("script[type=module]")
+  dom.window.eval(script.textContent)
+  const doc = dom.window.document
+  const waitFor = async (fn, label) => {
+    for (let i = 0; i < 60; i++) {
+      const val = fn()
+      if (val) return val
+      await wait(10)
+    }
+    throw new Error("Timed out waiting for " + label)
+  }
+  const setInput = (el, value) => {
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set
+    setter.call(el, value)
+    el.dispatchEvent(new dom.window.Event("input", { bubbles: true }))
+  }
+  const click = async el => {
+    el.click()
+    await wait(25)
+  }
+  const signIn = async token => {
+    const tokEl = await waitFor(() => doc.querySelector("#enrollment-token"), "token input")
+    setInput(tokEl, token)
+    const form = doc.querySelector("form")
+    form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }))
+    await waitFor(() => doc.querySelector(".queue-list button"), "queue items")
+    await waitFor(() => doc.querySelector('[data-testid="note-body"]'), "detail body")
+  }
+  return { dom, doc, waitFor, click, signIn }
+}
+
+test("offline report and operator bundles stay cleanly separated", async () => {
+  const reportHtml = await readFile(new URL("../dist/index.html", import.meta.url), "utf8")
+  const opHtml = await readFile(new URL("../dist-operator/operator.html", import.meta.url), "utf8")
+  assert.doesNotMatch(reportHtml, /\/api\/v1\/|ww_session|csrfToken|enrollment-token/)
+  assert.doesNotMatch(opHtml, /ww_secret_sentinel|tok-a|csrf-a|Reviewed/)
+  const dom = new JSDOM(opHtml, { runScripts: "outside-only" })
+  try {
+    assert.equal(dom.window.document.querySelectorAll("script[src], link[href], img[src]").length, 0)
+  } finally {
+    dom.window.close()
+  }
+})
+
+test("two browser contexts compete safely, lost reply verifies via GET, keyboard and mobile states work", async t => {
+  const html = await readFile(new URL("../dist-operator/operator.html", import.meta.url), "utf8")
+  const backend = makeBackend()
+  const cA = backend.client("a")
+  const cB = backend.client("b")
+  const a = await mount(t, html, cA.fetchImpl)
+  const b = await mount(t, html, cB.fetchImpl)
+
+  await a.signIn("tok-a")
+  await b.signIn("tok-b")
+
+  // Trailing whitespace is surfaced explicitly alongside exact body and byte count.
+  assert.equal(a.doc.querySelector('[data-testid="note-body"]').textContent, "Checked ")
+  assert.match(a.doc.querySelector(".note-box").textContent, /Checked·/)
+  assert.match(a.doc.querySelector(".note-box").textContent, /8 bytes/)
+  assert.equal(a.dom.window.localStorage.length, 0)
+  assert.equal(a.dom.window.sessionStorage.length, 0)
+
+  // Both contexts hold v1. A approves; B submits stale reject and sees 412 refresh to APPROVED v2.
+  const approveA = [...a.doc.querySelectorAll(".actions button")].find(el => el.textContent.includes("Approve"))
+  await a.click(approveA)
+  await a.waitFor(() => a.doc.querySelector(".detail-head").textContent.includes("APPROVED"), "A approved")
+  assert.equal(a.doc.querySelectorAll(".actions button").length, 0)
+
+  const rejectB = [...b.doc.querySelectorAll(".actions button")].find(el => el.textContent.includes("Reject"))
+  await b.click(rejectB)
+  await b.waitFor(() => b.doc.querySelector('[data-testid="status-banner"]')?.textContent.includes("changed in another session"), "B stale alert")
+  assert.match(b.doc.querySelector(".detail-head").textContent, /APPROVED/)
+  assert.equal(backend.ops.get(OP1).state, "APPROVED")
+
+  // Failed response after saved approval: NEVER resend POST, recover via GET.
+  const beforePosts = backend.stats().postDecisions
+  await a.click(a.doc.querySelectorAll(".queue-list button")[1])
+  await a.waitFor(() => a.doc.querySelector('[data-testid="note-body"]')?.textContent === "Checked", "OP2 loaded")
+  backend.dropNext()
+  const approveOp2 = [...a.doc.querySelectorAll(".actions button")].find(el => el.textContent.includes("Approve"))
+  await a.click(approveOp2)
+  await a.waitFor(() => a.doc.querySelector('[data-testid="status-banner"]')?.textContent.includes("No retry was sent"), "verified after drop")
+  assert.equal(backend.stats().postDecisions, beforePosts + 1)
+  assert.match(a.doc.querySelector(".detail-head").textContent, /APPROVED/)
+
+  // Narrow-screen view toggle + keyboard ArrowDown + Escape focus restoration preserving filter.
+  const pendingFilter = [...a.doc.querySelectorAll(".filter-btn")].find(el => el.textContent === "Pending")
+  await a.click(pendingFilter)
+  assert.equal(pendingFilter.getAttribute("aria-pressed"), "true")
+  const allFilter = [...a.doc.querySelectorAll(".filter-btn")].find(el => el.textContent === "All")
+  await a.click(allFilter)
+  const queueButtons = [...a.doc.querySelectorAll(".queue-list button")]
+  queueButtons[0].focus()
+  queueButtons[0].dispatchEvent(new a.dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+  await a.waitFor(() => a.doc.activeElement === queueButtons[1], "ArrowDown focus")
+  await a.click(queueButtons[2])
+  await a.waitFor(() => a.doc.querySelector(".console").getAttribute("data-mobile-view") === "detail", "detail view")
+  assert.match(a.doc.querySelector(".detail-head").textContent, /EXPIRED/)
+  assert.equal(a.doc.querySelectorAll(".actions button").length, 0)
+  a.doc.querySelector(".detail").dispatchEvent(new a.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  await a.waitFor(() => a.doc.querySelector(".console").getAttribute("data-mobile-view") === "queue", "queue view")
+  assert.equal(a.doc.activeElement, queueButtons[2])
+  assert.equal(allFilter.getAttribute("aria-pressed"), "true")
+
+  // Denied card is immutable; review-required card acknowledges once while preserving UNKNOWN.
+  await a.click(queueButtons[3])
+  await a.waitFor(() => a.doc.querySelector(".detail-head").textContent.includes("DENIED"), "denied card")
+  assert.equal(a.doc.querySelectorAll(".actions button").length, 0)
+
+  await a.click(queueButtons[4])
+  await a.waitFor(() => a.doc.querySelector(".detail-head").textContent.includes("REVIEW REQUIRED"), "review required")
+  const ackBtn = [...a.doc.querySelectorAll(".actions button")].find(el => el.textContent.includes("Acknowledge"))
+  await a.click(ackBtn)
+  await a.waitFor(() => a.doc.querySelector(".detail-head").textContent.includes("ACKNOWLEDGED"), "acknowledged")
+  assert.match(a.doc.querySelector(".detail-head").textContent, /UNKNOWN/)
+  assert.match(a.doc.querySelector(".detail-head").textContent, /v6/)
+
+  // Unavailable (404) hides prior private card content.
+  backend.setUnavailable(OP4)
+  await a.click(queueButtons[3])
+  await a.waitFor(() => a.doc.querySelector("#op-title")?.textContent === "Operation unavailable", "unavailable state")
+  assert.equal(a.doc.querySelector('[data-testid="note-body"]'), null)
+
+  // Server-side revocation clears session and private content on next request.
+  cB.revoke()
+  await b.click(b.doc.querySelectorAll(".queue-list button")[0])
+  await b.waitFor(() => b.doc.querySelector("#enrollment-token"), "B revoked sign-in")
+  assert.equal(b.doc.querySelector('[data-testid="note-body"]'), null)
+
+  // Explicit sign-out clears A's session and private content.
+  const signOut = [...a.doc.querySelectorAll("header button")].find(el => el.textContent === "Sign out")
+  await a.click(signOut)
+  await a.waitFor(() => a.doc.querySelector("#enrollment-token"), "A signed out")
+  assert.equal(a.doc.querySelector('[data-testid="note-body"]'), null)
+})

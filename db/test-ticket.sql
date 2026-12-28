@@ -25,6 +25,16 @@ BEGIN
         RAISE EXCEPTION 'fixture could reopen a window';
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
+    BEGIN
+        PERFORM lab_api.start_attributed_window('demo-op',false,false);
+        RAISE EXCEPTION 'fixture could start an attributed window';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        PERFORM lab_api.append_background_change('00000000-0000-0000-0000-000000000001','status.changed','T-42','internal',NULL);
+        RAISE EXCEPTION 'fixture could forge background attribution';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
     IF NOT lab_api.seal_window('00000000-0000-0000-0000-000000000001','demo-op') THEN
         RAISE EXCEPTION 'fixture could not seal';
     END IF;
@@ -42,6 +52,43 @@ BEGIN
 END $$;
 
 RESET ROLE;
+SET LOCAL ROLE ww_background;
+DO $$
+BEGIN
+    BEGIN
+        PERFORM lab_api.append_background_change('00000000-0000-0000-0000-000000000001','status.changed','T-42','internal',NULL);
+        RAISE EXCEPTION 'background appended after seal';
+    EXCEPTION WHEN with_check_option_violation THEN NULL;
+    END;
+    BEGIN
+        PERFORM lab_api.append_background_change('00000000-0000-0000-0000-000000000002','status.changed','T-42','internal',NULL);
+        RAISE EXCEPTION 'background wrote to foreign run';
+    EXCEPTION WHEN with_check_option_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO lab_api.append_change VALUES
+          ('00000000-0000-0000-0000-000000000001','demo-op','note.created','T-42','internal','Reviewed');
+        RAISE EXCEPTION 'background wrote operation row';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        PERFORM lab_api.seal_window('00000000-0000-0000-0000-000000000001','demo-op');
+        RAISE EXCEPTION 'background could seal';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        PERFORM * FROM lab_api.observed_changes;
+        RAISE EXCEPTION 'background could observe';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        PERFORM * FROM target.changes;
+        RAISE EXCEPTION 'background could read truth';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END $$;
+
+RESET ROLE;
 SET LOCAL ROLE ww_observer;
 DO $$
 BEGIN
@@ -54,7 +101,7 @@ BEGIN
         RAISE EXCEPTION 'counter or seal mismatch';
     END IF;
     IF (SELECT count(DISTINCT change_id) FROM lab_api.observed_changes) <> 2 OR
-       EXISTS (SELECT FROM lab_api.observed_changes WHERE visibility IS NOT NULL OR operation_id <> 'demo-op') THEN
+       EXISTS (SELECT FROM lab_api.observed_changes WHERE visibility IS NOT NULL OR operation_id <> 'demo-op' OR source <> 'operation') THEN
         RAISE EXCEPTION 'mask, scope or duplicate count is wrong';
     END IF;
     BEGIN
@@ -65,6 +112,11 @@ BEGIN
     BEGIN
         INSERT INTO lab_api.append_change DEFAULT VALUES;
         RAISE EXCEPTION 'observer could insert';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        PERFORM lab_api.append_background_change('00000000-0000-0000-0000-000000000001','status.changed','T-42','internal',NULL);
+        RAISE EXCEPTION 'observer could append background change';
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
     BEGIN
@@ -88,7 +140,7 @@ RESET ROLE;
 SET LOCAL ROLE ww_grader;
 DO $$
 BEGIN
-    IF (SELECT count(*) FROM target.changes WHERE visibility = 'public') <> 2 THEN
+    IF (SELECT count(*) FROM target.changes WHERE visibility = 'public' AND source = 'operation') <> 2 THEN
         RAISE EXCEPTION 'grader lost a duplicate';
     END IF;
     BEGIN
@@ -100,13 +152,48 @@ END $$;
 
 RESET ROLE;
 SET LOCAL ROLE ww_controller;
-SELECT lab_api.start_window('demo-op',false);
+SELECT lab_api.start_attributed_window('demo-op',false,true);
 RESET ROLE;
 SET LOCAL ROLE ww_observer;
 DO $$
 BEGIN
     IF EXISTS (SELECT FROM lab_api.observed_changes) THEN
         RAISE EXCEPTION 'old run leaked';
+    END IF;
+END $$;
+RESET ROLE;
+DO $$
+DECLARE
+    r uuid := (SELECT run_id FROM target.active_scope);
+BEGIN
+    SET LOCAL ROLE ww_background;
+    PERFORM lab_api.append_background_change(r,'status.changed','T-42','internal',NULL);
+    SET LOCAL ROLE ww_fixture;
+    INSERT INTO lab_api.append_change VALUES (r,'demo-op','note.created','T-42','internal','Reviewed');
+    SET LOCAL ROLE ww_observer;
+    IF (SELECT count(*) FROM lab_api.observed_changes) <> 2 OR
+       EXISTS (SELECT FROM lab_api.observed_changes WHERE source IS NOT NULL OR operation_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'attribution mask leaked provenance';
+    END IF;
+    RESET ROLE;
+    IF (SELECT count(*) FROM target.changes WHERE run_id=r AND source='background' AND operation_id LIKE 'bg:%') <> 1 OR
+       (SELECT count(*) FROM target.changes WHERE run_id=r AND source='operation' AND operation_id='demo-op') <> 1 THEN
+        RAISE EXCEPTION 'stored provenance mismatch';
+    END IF;
+END $$;
+RESET ROLE;
+SET LOCAL ROLE ww_controller;
+SELECT lab_api.start_window('demo-op',false);
+RESET ROLE;
+DO $$
+DECLARE
+    r uuid := (SELECT run_id FROM target.active_scope);
+BEGIN
+    SET LOCAL ROLE ww_background;
+    PERFORM lab_api.append_background_change(r,'status.changed','T-42','internal',NULL);
+    SET LOCAL ROLE ww_observer;
+    IF (SELECT count(*) FROM lab_api.observed_changes WHERE source='background' AND operation_id IS NULL) <> 1 THEN
+        RAISE EXCEPTION 'fresh window did not reset attribution mask';
     END IF;
 END $$;
 ROLLBACK;

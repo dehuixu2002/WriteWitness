@@ -2,7 +2,7 @@
 
 The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. The interactive operator UI is pending.
 
-See the [validation record](../../validation.md). The next feature is WW-12. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). The next feature is WW-15. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -95,26 +95,29 @@ See the [validation record](../../validation.md). The next feature is WW-12. WW-
   - P0 · 6 h · Requires WW-08, WW-10
   - _Requirements: 7.2, 7.3, 7.4, 7.5_
 
-- [ ] 12. WW-12 · Exercise attribution and finality
+- [x] 12. WW-12 · Exercise attribution and finality
   - Add fixture-stamped changes, enforced close barrier, pagination, partial views and background activity.
   - Acceptance — Extra attributable changes conflict. Unrelated writes do not. An incomplete history never confirms.
   - Test — Schedule a delayed commit, replayed page, hidden extra change and post-seal refusal. Compare target tables with the independent scorer.
+  - Evidence — One fresh Docker Compose PostgreSQL 17 volume and two fresh isolated PostgreSQL 17.12 clusters passed all 13 `TestAttributionAndFinality` subtests, `ww_background` role isolation, and WW-12 journal assertions (7 claims, 8 observations, 2 remaining open/unavailable jobs). Unit suites cover A06–A09, A15–A16, numeric ID ordering (`c9` before `c10`), byte/page caps, and cross-page blindness.
   - P0 · 4 h · Requires WW-08, WW-11
   - _Requirements: 2.2, 2.3, 2.5_
 
 ## Week 5
 
-- [ ] 13. WW-13 · Serve a scoped operator API
+- [x] 13. WW-13 · Serve a scoped operator API
   - Implement one-time enrollment, authorization, CSRF validation, revision preconditions and typed detail responses.
   - Acceptance — Only the enrolled operator can view private details and record a decision.
   - Test — Test invalid Host and Origin, missing CSRF token, foreign workspace, expired session, double submit and redaction.
+  - Evidence — `internal/operatorapi` unit tests pass under `-race` (enrollment race, Host/Origin/Sec-Fetch-Site, query rejection, CSRF, `If-Match`, dropped reply recovery, acknowledgement, revocation and audit redaction). One fresh Docker Compose PostgreSQL 17 volume (`0.40s`) and two fresh isolated PostgreSQL 17.12 clusters (`3.91s`, `1.61s`) passed `TestOperatorAPI` with 3 separate reviewer logins (`review_a`, `review_b`, `review_c`) across 2 workspaces and SQL assertions (`1|3|0|2`).
   - P0 · 5 h · Requires WW-06, WW-10
   - _Requirements: 8.1, 8.2_
 
-- [ ] 14. WW-14 · Build the approval interaction
+- [x] 14. WW-14 · Build the approval interaction
   - Build a responsive React queue and immutable detail view. Handle pending, stale, expired, denied and unavailable states.
   - Acceptance — A keyboard user can inspect and approve once, and a stale browser cannot replace that decision.
   - Test — Use two browser contexts, a narrow viewport, keyboard traversal and a failed response after a saved approval.
+  - Evidence — Separate `web/dist-operator/operator.html` build (`tsc --noEmit` + Vite single-file, zero shared secrets with offline `web/dist/index.html`). `web/test/operator.test.mjs` verified two independent `jsdom` contexts competing on `op1` (`412` stale refresh keeps `APPROVED`), dropped reply recovery via single `GET` without retrying `POST`, `ArrowDown` + `Escape` focus restoration keeping filter and `data-mobile-view`, `EXPIRED`/`DENIED`/`UNKNOWN`+`required`→`ACKNOWLEDGED`/`404`/`401`/logout, and empty `localStorage`/`sessionStorage`. Real Chromium rendering and screen-reader speech remain untested.
   - P0 · 5 h · Requires WW-13
   - _Requirements: 8.1, 8.2, 8.4_
 

@@ -25,13 +25,16 @@ fixture_key=$(new_key)
 observer_key=$(new_key)
 grader_key=$(new_key)
 control_key=$(new_key)
-CTRL="$control_key" GW="$gateway_key" FX="$fixture_key" OB="$observer_key" GR="$grader_key" owner postgres <<'SQL'
+background_key=$(new_key)
+CTRL="$control_key" BG="$background_key" GW="$gateway_key" FX="$fixture_key" OB="$observer_key" GR="$grader_key" owner postgres <<'SQL'
 \getenv ctrl CTRL
+\getenv bg BG
 \getenv gw GW
 \getenv fx FX
 \getenv ob OB
 \getenv gr GR
 CREATE ROLE service_controller LOGIN PASSWORD :'ctrl' IN ROLE ww_controller;
+CREATE ROLE service_background LOGIN PASSWORD :'bg' IN ROLE ww_background;
 CREATE ROLE service_gateway LOGIN PASSWORD :'gw' IN ROLE ww_gateway;
 CREATE ROLE service_fixture LOGIN PASSWORD :'fx' IN ROLE ww_fixture;
 CREATE ROLE service_observer LOGIN PASSWORD :'ob' IN ROLE ww_observer;
@@ -100,7 +103,15 @@ check_identity "$control_key" service_controller ww_ticket
 expect_connect_denied "$control_key" service_controller ww_journal
 expect_sql_denied "$control_key" service_controller ww_ticket "SELECT * FROM target.changes;"
 expect_sql_denied "$observer_key" service_observer ww_ticket "SELECT lab_api.start_window('another',false);"
-echo "PASS: scoped controller login and observer separation"
+check_identity "$background_key" service_background ww_ticket
+expect_connect_denied "$background_key" service_background ww_journal
+expect_sql_denied "$background_key" service_background ww_ticket "SELECT * FROM target.changes;"
+expect_sql_denied "$background_key" service_background ww_ticket "SELECT * FROM lab_api.observed_changes;"
+expect_sql_denied "$background_key" service_background ww_ticket "INSERT INTO lab_api.append_change DEFAULT VALUES;"
+expect_sql_denied "$background_key" service_background ww_ticket "SELECT lab_api.start_window('another',false);"
+expect_sql_denied "$background_key" service_background ww_ticket "SELECT lab_api.seal_window('00000000-0000-0000-0000-000000000011','demo-op');"
+expect_sql_denied "$fixture_key" service_fixture ww_ticket "SELECT lab_api.append_background_change('00000000-0000-0000-0000-000000000011','status.changed','T-42','internal',NULL);"
+echo "PASS: scoped controller, background and observer separation"
 
 # Only the disposable Linux image contains this cross-compiled integration test.
 if [ -x ../bin/proposal.test ]; then
@@ -123,7 +134,7 @@ run_integration() {
   (
     export PGUSER=service_gateway PGDATABASE=ww_journal PGPASSWORD="$gateway_key"
     export WW_TEST_REVIEW="$a_key" WW_TEST_WRITER="$fixture_key" WW_TEST_GRADER="$grader_key"
-    export WW_TEST_CONTROL="$control_key" WW_TEST_OBSERVER="$observer_key"
+    export WW_TEST_CONTROL="$control_key" WW_TEST_OBSERVER="$observer_key" WW_TEST_BACKGROUND="$background_key"
     for name in "$@"; do
       output=$("$test_binary" -test.v -test.run "^$name$") || { echo "$output"; exit 1; }
       echo "$output"
@@ -176,4 +187,36 @@ SQL
      FROM journal.dispatch_claims c LEFT JOIN journal.observations o USING(handle)
      LEFT JOIN journal.read_queue q USING(handle) LEFT JOIN journal.acknowledgements a USING(handle)
      WHERE c.run_id IN ('ww11-before','ww11-after');"
+  run_integration TestAttributionAndFinality
+  assert_query "$owner_key" ww_owner ww_journal '7|7|7|2' \
+    "SELECT count(*),count(DISTINCT handle),count(DISTINCT grant_id),
+      (SELECT count(*) FROM journal.read_queue q JOIN journal.dispatch_claims dc USING(handle) WHERE dc.run_id LIKE 'ww12-%')
+     FROM journal.dispatch_claims WHERE run_id LIKE 'ww12-%';"
+  assert_query "$owner_key" ww_owner ww_journal '8|3|1|3|1' \
+    "SELECT count(*),count(*) FILTER (WHERE verdict='CONFIRMED'),
+      count(*) FILTER (WHERE verdict='CONFLICT'),count(*) FILTER (WHERE verdict='UNKNOWN'),
+      count(*) FILTER (WHERE verdict='NO_EFFECT')
+     FROM journal.observations o JOIN journal.dispatch_claims c USING(handle)
+     WHERE c.run_id LIKE 'ww12-%';"
+  echo "PASS: WW-12 attribution, pagination, delayed commit, lock contention and blindness"
+fi
+
+operator_binary=${WW_OPERATOR_TEST:-../bin/operator.test}
+if [ -n "${WW_OPERATOR_TEST:-}" ] && [ ! -x "$operator_binary" ]; then
+  echo "Missing operator API integration test" >&2
+  exit 1
+fi
+if [ -x "$operator_binary" ]; then
+  output=$(env -i PATH="$PATH" LC_ALL=C PGHOST="$PGHOST" PGPORT="$PGPORT" \
+    PGUSER=service_gateway PGDATABASE=ww_journal PGPASSWORD="$gateway_key" \
+    WW_TEST_REVIEW="$a_key" WW_TEST_REVIEW_B="$b_key" WW_TEST_FOREIGN_REVIEW="$c_key" \
+    "$operator_binary" -test.v -test.run '^TestOperatorAPI$') || { echo "$output"; exit 1; }
+  echo "$output"
+  echo "$output" | grep -q "^--- PASS: TestOperatorAPI "
+  assert_query "$owner_key" ww_owner ww_journal '1|3|0|2' \
+    "SELECT (SELECT count(*) FROM journal.decisions d JOIN journal.proposals p USING(handle) WHERE p.run_id='ww13-demo'),
+      (SELECT last_seq FROM journal.streams WHERE workspace='demo' AND run_id='ww13-demo'),
+      (SELECT count(*) FROM journal.decisions d JOIN journal.proposals p USING(handle) WHERE p.run_id='ww13-foreign'),
+      (SELECT last_seq FROM journal.streams WHERE workspace='foreign' AND run_id='ww13-foreign');"
+  echo "PASS: WW-13 scoped operator API with separate reviewer logins"
 fi

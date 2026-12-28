@@ -191,6 +191,14 @@ BEGIN
            AND disposition='acknowledged' AND version=6) THEN
         RAISE EXCEPTION 'review changed verdict or ignored version';
     END IF;
+    IF journal.active_reviewer('demo') IS NULL OR journal.active_reviewer('foreign') IS NOT NULL THEN
+        RAISE EXCEPTION 'active_reviewer scope mismatch';
+    END IF;
+    IF (SELECT count(*) FROM journal.review_snapshot('demo','run',64) WHERE watermark=25) <> 8 OR
+       EXISTS(SELECT FROM journal.review_snapshot('foreign','run',64)) OR
+       EXISTS(SELECT FROM journal.review_snapshot('demo','run',65)) THEN
+        RAISE EXCEPTION 'review_snapshot scope, bound or watermark mismatch';
+    END IF;
 END $$;
 RESET ROLE;
 ROLLBACK TO before_claim;
@@ -223,6 +231,8 @@ SET LOCAL ROLE ww_reviewer;
 DO $$
 BEGIN
     IF EXISTS (SELECT FROM journal.review_cards)
+       OR journal.active_reviewer('demo') IS NOT NULL
+       OR EXISTS (SELECT FROM journal.review_snapshot('demo','run',64))
        OR journal.decide('00000000-0000-4000-8000-000000000006',1,'approve')<>'EXPIRED' THEN
         RAISE EXCEPTION 'expired session retained authority';
     END IF;

@@ -55,7 +55,7 @@ RESET ROLE;
 DO $$
 DECLARE actor name;
 BEGIN
-    FOREACH actor IN ARRAY ARRAY['ww_reviewer','ww_gateway','ww_controller','ww_observer','ww_fixture','ww_grader']
+    FOREACH actor IN ARRAY ARRAY['ww_reviewer','ww_gateway','ww_controller','ww_observer','ww_fixture','ww_background','ww_grader']
     LOOP
         IF has_table_privilege(actor,'journal.events','INSERT,UPDATE,DELETE,TRUNCATE') OR
            has_table_privilege(actor,'journal.streams','INSERT,UPDATE,DELETE,TRUNCATE') OR
@@ -64,7 +64,10 @@ BEGIN
         END IF;
         IF has_table_privilege(actor,'journal.read_queue','INSERT,UPDATE,DELETE,TRUNCATE') OR
            has_table_privilege(actor,'journal.acknowledgements','INSERT,UPDATE,DELETE,TRUNCATE') OR
-           (actor<>'ww_reviewer' AND has_function_privilege(actor,'journal.acknowledge(uuid,integer)','EXECUTE')) THEN
+           (actor<>'ww_reviewer' AND (
+               has_function_privilege(actor,'journal.acknowledge(uuid,integer)','EXECUTE') OR
+               has_function_privilege(actor,'journal.active_reviewer(text)','EXECUTE') OR
+               has_function_privilege(actor,'journal.review_snapshot(text,text,integer)','EXECUTE'))) THEN
             RAISE EXCEPTION 'unexpected recovery privilege';
         END IF;
         IF actor<>'ww_gateway' AND (

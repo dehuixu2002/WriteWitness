@@ -55,6 +55,7 @@ web/node_modules/.installed: web/package.json web/package-lock.json
 
 web-build: demo web/node_modules/.installed
 	npm --prefix web run build
+	npm --prefix web run build:operator
 	node --test web/test/*.test.mjs
 
 dev: demo web/node_modules/.installed
@@ -102,6 +103,7 @@ db/isolated/node_modules/.installed: db/isolated/package.json db/isolated/packag
 db-isolated: db/isolated/node_modules/.installed
 	@mkdir -p .local/ww-linux
 	CGO_ENABLED=0 GOOS=linux GOARCH=386 "$(GO)" test -c -tags dbintegration -trimpath -ldflags="-s -w" -o .local/ww-linux/proposal.test ./internal/proposal
+	CGO_ENABLED=0 GOOS=linux GOARCH=386 "$(GO)" test -c -tags dbintegration -trimpath -ldflags="-s -w" -o .local/ww-linux/operator.test ./internal/operatorapi
 	CGO_ENABLED=0 GOOS=linux GOARCH=386 "$(GO)" build -trimpath -ldflags="-s -w" -o .local/ww-linux/ww ./cmd/ww
 	python3 db/isolated/build.py
 	node db/isolated/run.mjs

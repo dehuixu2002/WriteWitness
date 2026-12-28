@@ -5,7 +5,8 @@ The journal and ticket databases have separate access rules. One active run limi
 | Group role | Allowed surface | Required denial |
 |---|---|---|
 | ww_gateway | Create proposals, inspect status, claim, lease scoped reads and record observations through restricted journal functions | No connection to ww_ticket |
-| ww_fixture | Append changes and seal the active operation | No reads of raw changes or inserts into a foreign run |
+| ww_fixture | Append changes and seal the active operation | No reads of raw changes, inserts into a foreign run or background provenance |
+| ww_background | Append target-proven unrelated background updates to the active window | No operation writes, sealing, window starts, raw reads or observer views |
 | ww_controller | Start a fresh operation with a generated run ID | No raw facts, journal connection or choice of an old run ID |
 | ww_observer | Read projected changes for the active operation | No mask changes, raw facts or writes |
 | ww_reviewer | Inspect assigned proposals, decide and acknowledge unresolved outcomes through restricted functions | No direct changes to proposals or decisions, no connection to ww_ticket |
@@ -27,7 +28,7 @@ The embedded suite uses PostgreSQL compiled to WebAssembly. It exercises roles t
 
 The native launcher looks in `.local/toolchain/pgsql/bin` and then PATH. It creates a short-lived private directory under /tmp, disables TCP, and requires a host that allows PostgreSQL shared memory. The container launcher uses an isolated Compose project and no published port. Both start with empty data. They remove their own temporary clusters on exit. Never point the initialization and smoke scripts at an existing database.
 
-Six NOLOGIN group roles have distinct privileges. For live checks the launcher provisions four service logins, one controller and two reviewer logins with independent credentials. Each connection must succeed for its own database. A failed connection to another database counts as an expected denial only when the server reports the database privilege error. No service needs the bootstrap identity. Role-switching tests exercise table and view controls inside transactions that roll back.
+Seven NOLOGIN group roles have distinct privileges. For live checks the launcher provisions four service logins, one controller, one background writer and three reviewer logins (`review_a`, `review_b` in `demo`, and `review_c` in `foreign`) with independent credentials. Each connection must succeed for its own database. A failed connection to another database counts as an expected denial only when the server reports the database privilege error. No service needs the bootstrap identity. Role-switching tests exercise table and view controls inside transactions that roll back.
 
 The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. One immutable dispatch claim spends the grant and the task quota. Its transaction advances a per-run cursor and records the event. The claim also binds the original target window UUID and schedules a read. Production identities remain separate work. The in-memory demo and PostgreSQL walkthrough have separate fixtures. The walkthrough records a first observation for each claim and appends a scoped event in the same transaction. Repeated or unbound observations cannot replace it. Only the database owner registers approval profiles. The walkthrough adds one synthetic alternate profile to the disposable journal.
 
@@ -49,7 +50,7 @@ Use `make walkthrough`, then `bin/ww replay < artifacts/history/public.json` to 
 
 Both `db-smoke` and `db-isolated` run `TestTargetReadback` with distinct PostgreSQL logins. A controller calls `lab_api.start_window` and the read-only observer captures an open, empty baseline (version 7 by default and 12 in the alternate walkthrough). The trusted fixture may append zero or more effects and call `lab_api.seal_window`. Updating the same row orders sealing and appending. A stale scope or late append fails with SQLSTATE 44000.
 
-The observer reads the header and changes in a single statement. The empty side of a left join is meaningful only when the matching header exists. Two rows already contradict this one-note contract, so the reader fetches at most two and checks the total count. It never filters by expected ticket or body. The controller can advance the active scope, in which case old readers lose access. This lab does not model a target with no authoritative seal.
+The observer reads the header and keyset pages (`change_id > after ORDER BY change_id LIMIT pageSize + 1`) inside a single read-only repeatable-read transaction, joining `lab_api.observed_changes` on `run_id` alone so background and masked-attribution rows cannot be silently dropped. Default bounds are 8 rows per page, 8 pages, 64 unique IDs and 64 KiB of raw and serialized input bytes. Proven background changes count toward the window's authoritative `recordCount` but not the journal's attributed `changes` count. When `mask_attribution` is enabled through `lab_api.start_attributed_window`, both `source` and `operation_id` read as `NULL` for every row. The controller can advance the active scope, in which case old readers lose access. This lab does not model a target with no authoritative seal.
 
 ## When the Docker socket is unavailable
 

@@ -1,19 +1,28 @@
 # Sourced by checks.sh inside a disposable cluster only.
 a_key=$(new_key)
 b_key=$(new_key)
-A="$a_key" B="$b_key" owner ww_journal <<'SQL'
+c_key=$(new_key)
+A="$a_key" B="$b_key" C="$c_key" owner ww_journal <<'SQL'
 \getenv a A
 \getenv b B
+\getenv c C
 CREATE ROLE review_a LOGIN PASSWORD :'a' IN ROLE ww_reviewer;
 CREATE ROLE review_b LOGIN PASSWORD :'b' IN ROLE ww_reviewer;
+CREATE ROLE review_c LOGIN PASSWORD :'c' IN ROLE ww_reviewer;
 INSERT INTO journal.reviewers(login,workspace,expires_at)
 SELECT u,'demo',clock_timestamp()+interval '4 minutes' FROM unnest(ARRAY['review_a','review_b']) u;
+INSERT INTO journal.reviewers(login,workspace,expires_at)
+VALUES ('review_c','foreign',clock_timestamp()+interval '4 minutes');
 SQL
 check_identity "$a_key" review_a ww_journal
 check_identity "$b_key" review_b ww_journal
+check_identity "$c_key" review_c ww_journal
 expect_connect_denied "$a_key" review_a ww_ticket
+expect_connect_denied "$c_key" review_c ww_ticket
 expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT journal.decide(gen_random_uuid(),1,'approve');"
 expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT * FROM journal.decisions;"
+expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT journal.active_reviewer('demo');"
+expect_sql_denied "$gateway_key" service_gateway ww_journal "SELECT * FROM journal.review_snapshot('demo','run',8);"
 expect_sql_denied "$a_key" review_a ww_journal "UPDATE journal.proposals SET payload=payload;"
 expect_sql_denied "$a_key" review_a ww_journal "SELECT * FROM journal.decisions;"
 echo "PASS: separate reviewer logins and restricted gateway"

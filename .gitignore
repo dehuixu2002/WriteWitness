@@ -4,6 +4,7 @@ artifacts/
 .dev/
 node_modules/
 dist/
+dist-operator/
 .env
 .env.*
 !.env.example

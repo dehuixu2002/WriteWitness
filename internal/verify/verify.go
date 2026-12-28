@@ -2,8 +2,10 @@
 package verify
 
 import (
+	"cmp"
 	"errors"
 	"slices"
+	"strconv"
 )
 
 const (
@@ -94,6 +96,38 @@ func Evaluate(input Input) (Result, error) {
 	return LabContract().Evaluate(input)
 }
 
+func parseOrdinalID(id string) (uint64, bool) {
+	if len(id) < 2 || id[0] != 'c' {
+		return 0, false
+	}
+	rest := id[1:]
+	if len(rest) > 1 && rest[0] == '0' {
+		return 0, false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseUint(rest, 10, 64)
+	return n, err == nil
+}
+
+func compareChangeID(a, b string) int {
+	an, aOK := parseOrdinalID(a)
+	bn, bOK := parseOrdinalID(b)
+	if aOK && bOK {
+		return cmp.Compare(an, bn)
+	}
+	if aOK != bOK {
+		if aOK {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(a, b)
+}
+
 func (contract Contract) Evaluate(input Input) (Result, error) {
 	a, o := input.Authorization, input.Observation
 	if input.Schema != Schema || !contract.Valid() || a != contract.Approval || input.Baseline.Version != contract.Version || o.RecordCount < 0 {
@@ -105,28 +139,33 @@ func (contract Contract) Evaluate(input Input) (Result, error) {
 	if o.Changes == nil || o.Missing == nil {
 		return uncertain("incomplete_history"), nil
 	}
+	if slices.Contains(o.Missing, "operation") || slices.Contains(o.Missing, "changeId") || slices.Contains(o.Missing, "kind") {
+		return uncertain("missing_identity"), nil
+	}
 	unique := make(map[string]Change, len(o.Changes))
+	hasMissingIdentity := false
 	for _, c := range o.Changes {
-		if c.ID == "" || c.Operation == "" || c.Kind == "" {
+		if c.ID == "" {
 			return uncertain("missing_identity"), nil
 		}
 		if prev, ok := unique[c.ID]; ok && prev != c {
 			return uncertain("inconsistent_change"), nil
 		}
 		unique[c.ID] = c
+		if c.Operation == "" || c.Kind == "" {
+			hasMissingIdentity = true
+		}
 	}
-	if slices.Contains(o.Missing, "operation") || slices.Contains(o.Missing, "changeId") || slices.Contains(o.Missing, "kind") {
-		return uncertain("missing_identity"), nil
-	}
-	// A trusted contradiction can be proven even before the window closes.
-	// Sort IDs so the first reported reason is independent of page ordering.
+	// A trusted contradiction can be proven even before the window closes or
+	// while another row lacks attribution. Sort ordinal IDs numerically so page
+	// ordering cannot change the first reported reason.
 	ids := make([]string, 0, len(unique))
 	for id, c := range unique {
-		if c.Operation == a.Operation {
+		if c.Operation == a.Operation && c.Kind != "" {
 			ids = append(ids, id)
 		}
 	}
-	slices.Sort(ids)
+	slices.SortFunc(ids, compareChangeID)
 	missing := ""
 	for _, id := range ids {
 		c := unique[id]
@@ -152,6 +191,9 @@ func (contract Contract) Evaluate(input Input) (Result, error) {
 	}
 	if len(ids) > 1 {
 		return Result{Conflict, "duplicate_creation"}, nil
+	}
+	if hasMissingIdentity {
+		return uncertain("missing_identity"), nil
 	}
 	if missing != "" {
 		return uncertain(missing), nil

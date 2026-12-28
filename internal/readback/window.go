@@ -5,7 +5,7 @@ package readback
 import (
 	"context"
 	"errors"
-	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -62,17 +62,19 @@ func ObserveSaved(ctx context.Context, db *pgx.Conn, run, op string, contract ve
 
 func (w Window) Version() int64 { return int64(w.contract.Version) }
 
-// The left join distinguishes a real empty window from an unavailable one.
-// Two unique rows already prove a violation for the single-note profile.
-// Do not fetch an unbounded set of duplicate writes.
-const snapshot = `SELECT w.sealed, w.record_count, c.change_id, c.kind, c.ticket, c.visibility, c.body
-    FROM lab_api.observed_window w
-    LEFT JOIN lab_api.observed_changes c USING (run_id, operation_id)
-    WHERE w.run_id=$1::text::uuid AND w.operation_id=$2 AND w.baseline_version=$3
-    ORDER BY c.change_id LIMIT 2`
+const windowMetaQuery = `SELECT run_id::text, operation_id, baseline_version, sealed, record_count
+    FROM lab_api.observed_window
+    WHERE run_id=$1::text::uuid AND operation_id=$2 AND baseline_version=$3`
 
-// Evidence preserves the window state and a bounded count from the same
-// snapshot as the verdict. -1 means unavailable and 2 means two or more.
+// Keyset pagination enumerates the entire active run window so background and
+// masked-attribution rows cannot be hidden by an operation filter.
+const changePageQuery = `SELECT change_id, source, operation_id, kind, ticket, visibility, body
+    FROM lab_api.observed_changes
+    WHERE run_id=$1::text::uuid AND change_id>$2
+    ORDER BY change_id LIMIT $3`
+
+// Evidence preserves the window state and a bounded count of reliably attributed
+// self-operation changes from the same snapshot. -1 means unavailable and 2 means two or more.
 type Evidence struct {
 	Result  verify.Result
 	Window  string
@@ -84,61 +86,58 @@ func (w Window) Inspect(ctx context.Context, db *pgx.Conn) verify.Result {
 }
 
 func (w Window) Observe(ctx context.Context, db *pgx.Conn) Evidence {
-	unknown := Evidence{Result: verify.Result{Verdict: verify.Unknown, Reason: "observation_unavailable"}, Window: "unavailable", Changes: -1}
-	if !w.contract.Valid() || !ready(db) {
-		return unknown
+	return w.ObserveWithBudget(ctx, db, DefaultBudget()).Evidence()
+}
+
+// ObserveWithBudget reads metadata and keyset pages inside a single read-only
+// repeatable-read snapshot, releasing it before returning to the caller.
+func (w Window) ObserveWithBudget(ctx context.Context, db *pgx.Conn, budget PageBudget) Merged {
+	if !w.contract.Valid() || !ready(db) || w.run == "" || w.operation == "" || !budget.valid() {
+		return unavailableMerged()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	rows, err := db.Query(ctx, snapshot, w.run, w.operation, w.contract.Version)
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return unknown
+		return unavailableMerged()
 	}
-	defer rows.Close()
-	a := w.contract.Approval
-	o := verify.Observation{
-		Source: "target.restricted_view", Attribution: "target_stamped_operation",
-		Scope: []string{"notes", "ticket.status"}, Missing: []string{}, Changes: []verify.Change{},
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		_ = tx.Rollback(cleanup)
+	}()
+	var meta WindowMeta
+	err = tx.QueryRow(ctx, windowMetaQuery, w.run, w.operation, w.contract.Version).
+		Scan(&meta.Run, &meta.Handle, &meta.Baseline, &meta.Sealed, &meta.Total)
+	if err != nil || !strings.EqualFold(meta.Run, w.run) || meta.Handle != w.operation || meta.Baseline != int64(w.contract.Version) {
+		return unavailableMerged()
 	}
-	seen := false
-	for rows.Next() {
-		var id *int64
-		var kind, ticket, visibility, body *string
-		if err := rows.Scan(&o.Closed, &o.RecordCount, &id, &kind, &ticket, &visibility, &body); err != nil {
-			return unknown
+	fetch := func(ctx context.Context, after int64, limit int) (Page, error) {
+		rows, err := tx.Query(ctx, changePageQuery, w.run, after, limit)
+		if err != nil {
+			return Page{}, err
 		}
-		seen = true
-		if id == nil {
-			continue
+		defer rows.Close()
+		raw := make([]ProjectedChange, 0, min(limit, budget.PageSize+1))
+		for rows.Next() {
+			var c ProjectedChange
+			if err := rows.Scan(&c.ID, &c.Source, &c.Operation, &c.Kind, &c.Ticket, &c.Visibility, &c.Body); err != nil {
+				return Page{}, err
+			}
+			raw = append(raw, c)
 		}
-		if kind == nil || ticket == nil {
-			return unknown
+		if err := rows.Err(); err != nil {
+			return Page{}, err
 		}
-		// SQL matched the real operation before normalization. Local ordinals
-		// remain stable on re-read and do not expose a scenario or global ID.
-		ordinal := strconv.FormatInt(*id, 10)
-		c := verify.Change{ID: "c" + ordinal, NoteID: "n" + ordinal, Operation: a.Operation, Kind: *kind, Ticket: *ticket}
-		if visibility != nil {
-			c.Visibility = *visibility
+		end := len(raw) <= budget.PageSize
+		if !end {
+			raw = raw[:budget.PageSize]
 		}
-		if body != nil {
-			c.ObserveBody(*body)
+		var next int64
+		if len(raw) > 0 {
+			next = raw[len(raw)-1].ID
 		}
-		o.Changes = append(o.Changes, c)
+		return Page{Rows: raw, Next: next, End: end}, nil
 	}
-	if !seen || rows.Err() != nil {
-		return unknown
-	}
-	o.Complete = len(o.Changes) == o.RecordCount
-	result, err := w.contract.Evaluate(verify.Input{
-		Schema: verify.Schema, Authorization: a, Baseline: verify.Baseline{Version: w.contract.Version}, Observation: o,
-	})
-	if err != nil {
-		return unknown
-	}
-	state := "open"
-	if o.Closed {
-		state = "closed"
-	}
-	return Evidence{Result: result, Window: state, Changes: min(o.RecordCount, 2)}
+	return mergePages(ctx, meta, w.contract, budget, fetch)
 }

@@ -159,6 +159,36 @@ END $$;
 REVOKE ALL ON FUNCTION journal.acknowledge(uuid,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION journal.acknowledge(uuid,integer) TO ww_reviewer;
 
+-- Confirm the authenticated reviewer still holds an active assignment for ws.
+CREATE FUNCTION journal.active_reviewer(ws text)
+RETURNS timestamptz LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+    SELECT expires_at FROM journal.reviewers
+    WHERE login=session_user AND workspace=ws AND expires_at>clock_timestamp()
+$$;
+REVOKE ALL ON FUNCTION journal.active_reviewer(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION journal.active_reviewer(text) TO ww_reviewer;
+
+-- Read a redacted run queue summary and its stream watermark in one statement.
+-- Callers cannot select another workspace or read private note bodies here.
+CREATE FUNCTION journal.review_snapshot(ws text, rid text, batch integer DEFAULT 64)
+RETURNS TABLE(stream_id uuid, watermark bigint, handle uuid, version integer, state text,
+    disposition text, task text, slot text, expires_at timestamptz, active_epoch bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+    SELECT s.stream_id,s.last_seq,p.handle,ps.version,ps.state,ps.disposition,
+           p.task,p.slot,p.expires_at,h.epoch
+    FROM journal.reviewers r
+    JOIN journal.proposals p ON p.workspace=r.workspace AND p.run_id=rid
+    JOIN journal.proposal_status ps ON ps.handle=p.handle
+    LEFT JOIN journal.streams s ON s.workspace=p.workspace AND s.run_id=p.run_id
+    CROSS JOIN journal.policy_head h
+    WHERE r.login=session_user AND r.workspace=ws AND r.expires_at>clock_timestamp()
+      AND batch BETWEEN 1 AND 64
+    ORDER BY p.expires_at,p.handle
+    LIMIT greatest(0,least(batch,64))
+$$;
+REVOKE ALL ON FUNCTION journal.review_snapshot(text,text,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION journal.review_snapshot(text,text,integer) TO ww_reviewer;
+
 CREATE FUNCTION journal.claim_dispatch(op uuid, enrolled bytea, original_run uuid)
 RETURNS bytea LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog, pg_temp

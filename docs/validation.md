@@ -153,8 +153,53 @@ The SQL suite advances lease deadlines inside a rolled-back test. It rejects wro
 
 The harness models one active synthetic target window. Recovery has no target writer and makes no external calls. The pipe test does not measure MCP transport retries, production failure rates or exactly-once delivery.
 
+## WW-12 · Attribution, pagination and finality
+
+`target.changes` records a target-stamped `source` (`operation` or `background`) and `target.active_scope` adds `mask_attribution` (default `false`). Only the new `ww_background` role can execute `lab_api.append_background_change`, and `ww_fixture` stays limited to `lab_api.append_change` (`source = 'operation'`). Both write paths share the `target.active_scope` row lock with `lab_api.seal_window`. `lab_api.observed_changes` joins on `run_id` alone, hides background `operation_id`, and nulls both `source` and `operation_id` when `mask_attribution` is true.
+
+`internal/readback` paginates with keyset queries inside one read-only repeatable-read snapshot (`DefaultBudget`: 8 rows/page, 8 pages, 64 unique IDs, 64 KiB). `Observation.RecordCount` includes proven background rows while journal `Evidence.Changes` counts only reliably attributed self-operation rows (capped at 2). `internal/verify` preserves uncontradicted, reliably attributed violations even when another row lacks attribution or a later page is truncated, and sorts canonical ordinal IDs (`c9` before `c10`) numerically.
+
+| Layer | Suite | Verified result |
+|---|---|---|
+| Pure verifier | `internal/verify` | Two-phase per-row missing attribution (`public` + unattributed -> `CONFLICT / wrong_visibility`; exact + unattributed -> `UNKNOWN / missing_identity`), `c9` vs `c10` order independence in both directions |
+| Merger unit tests | `internal/readback` | Cross-page background (`A01`), background-only (`A04`), single unattributed row (`A03`), overlapping exact replay (`A06`), disagreeing copies & NULL-vs-empty (`A07`), missing row (`A08`), stalled cursor/page/byte/JSON/unique caps & disconnect (`A15`), proven conflict across disconnect (`A16`), reordered masked blindness (`A18`) |
+| Embedded PostgreSQL | `make db-test` | 8/8 checks pass including `ww_background` cross-DB/journal/ticket denials and `mask_attribution` projection |
+| Docker Compose PostgreSQL 17 | `make db-check` | 1 fresh volume passed all 13 `TestAttributionAndFinality` subtests (`4.11s`), `TestCrashRecovery`, 16 walkthrough scenarios, and WW-12 SQL counts (`7` claims, `7` distinct handles/grants, `2` remaining jobs, `8` observations: 3 `CONFIRMED`, 1 `CONFLICT`, 3 `UNKNOWN`, 1 `NO_EFFECT`) |
+| Isolated guest PostgreSQL 17.12 | `make db-isolated` | 2 fresh clusters passed the same suites (`7.15s` and `6.95s`), `WW_GUEST_OK`, and `walkthrough.mjs` verified parity across both runs |
+
+In `A10-delayed-commit`, channel barriers guaranteed the observer recorded `UNKNOWN / open_window` while the writer held an uncommitted insert; after commit and seal, a second recovery sweep recorded `CONFIRMED / exact_change` (1 send, 1 grader row, version 5 replay match). `A12-A13` confirmed both `ww_fixture` and `ww_background` hit `55P03` against a held seal lock and `44000` after seal commit, and left zero ghost counts after rollback. `A14` confirmed window rotation with an identical handle and sealed exact note still yields `UNKNOWN / observation_unavailable`. `A18` verified byte-identical JSON across pages for masked internal vs public worlds (both visibility-only and visibility+attribution masks).
+
+The stale-generation lease fencing test remains in `db/test-review.sql` (inside a rolled-back owner transaction). WW-12 was verified locally against working-tree changes on top of commit `25997ba`; no remote push or GitHub Actions run has been executed for WW-12.
+
+## WW-13 · Scoped operator API
+
+`internal/operatorapi` exposes `POST /api/v1/session`, `DELETE /api/v1/session`, `GET /api/v1/runs/{run}/snapshot`, `GET /api/v1/operations/{handle}`, `POST /api/v1/operations/{handle}/decision`, and `POST /api/v1/operations/{handle}/acknowledgement`. Each enrolled principal binds to a dedicated `PostgresReviewer` connection authenticated as its own `ww_reviewer` login, never a shared pool. `db/sql/dispatch.sql` adds `journal.active_reviewer(ws)` and `journal.review_snapshot(ws, rid, batch)` for `ww_reviewer` only so snapshots verify assignment liveness and read queue summaries plus stream watermarks inside one repeatable-read transaction without raw note bodies or client-selected workspaces.
+
+| Layer | Suite | Verified result |
+|---|---|---|
+| HTTP security unit tests | `internal/operatorapi` (`-race`) | Concurrent one-time enrollment (1×`201`, 1×`401`), query-token rejection (`400`), `Host` (`400`), `Origin`/`Sec-Fetch-Site` (`403`), missing/foreign CSRF (`403`), `If-Match` (`428`/`400`/`412`), `Content-Type` (`415`), duplicate key (`400`), oversized body (`413`), byte-identical foreign/nonexistent/malformed `404`s, simulated dropped commit reply followed by `GET` and `412` replay, acknowledgement (`5`→`6` keeping `UNKNOWN`), DB-side revocation (`401`), logout (`204`→`401`), and redacted audit logs |
+| Embedded PostgreSQL | `make db-test` | 8/8 checks pass including `journal.active_reviewer` and `journal.review_snapshot` privilege denials, `watermark=25`, `batch=65` bound, foreign workspace exclusion and expired-session `NULL`/empty results |
+| Docker Compose PostgreSQL 17 | `make db-check` | 1 fresh volume passed `TestOperatorAPI` (`0.40s`), `TestAttributionAndFinality` (`4.12s`), `TestCrashRecovery` (`4.42s`), and SQL assertions (`1|3|0|2` across `ww13-demo` and `ww13-foreign`) |
+| Isolated guest PostgreSQL 17.12 | `make db-isolated` | 2 fresh clusters passed `TestOperatorAPI` (`3.91s` and `1.61s`), `TestAttributionAndFinality` (`7.04s` each), `WW_GUEST_OK`, and `walkthrough.mjs` verified parity across both runs |
+
+No operator route is registered as an MCP tool, and SSE streaming (`GET /api/v1/runs/{run}/events`) remains reserved for WW-15 (returns `404`). Live PostgreSQL tests verified `412` on non-required acknowledgement; the `required`→`acknowledged` HTTP transition is covered in unit tests and SQL (`db/test-review.sql`). WW-13 was verified locally on top of commit `25997ba` alongside WW-12; no remote push or GitHub Actions run has been executed.
+
+## WW-14 · Operator approval interaction
+
+`web/operator.html` builds via `npm --prefix web run build:operator` (`web/vite.operator.config.ts`) to `web/dist-operator/operator.html` (`246.56 kB` single-file, gzip `76.84 kB`), keeping `web/dist/index.html` (`235.11 kB`) strictly read-only with zero session, CSRF, or `/api/v1/` code. `make web-build` runs both builds and all `web/test/*.test.mjs` checks.
+
+- `web/test/operator.test.mjs` passed (2 tests) alongside `web/test/report.test.mjs` (1 test):
+  - Bundle separation: zero external `src`/`href` tags; offline report omits `/api/v1/`, `ww_session`, `csrfToken`, and `enrollment-token`; operator bundle omits hardcoded tokens and `Reviewed`.
+  - Dual `jsdom` contexts: both enroll on `op1` (v1, `"Checked "` surfaced as `Checked·` and `8 bytes`, zero `localStorage`/`sessionStorage` entries). Context A approves (`APPROVED` v2); context B submits stale reject (`412`), sees the stale alert, and refreshes to `APPROVED` v2 without replacing A's decision.
+  - Dropped response recovery: `POST /decision` commits on the backend then throws a network error; context A issues exactly one `POST`, verifies via `GET`, and converges to `APPROVED` v2 (`"No retry was sent"`).
+  - Keyboard and narrow-viewport flow: `ArrowDown` moves focus and loads the next item, selecting enters `data-mobile-view="detail"`, `Escape` returns to `data-mobile-view="queue"` and restores focus to the selected button while preserving the active filter.
+  - State matrix: `EXPIRED` and `DENIED` render read-only, `UNKNOWN` + `required` acknowledges once (`v5` → `v6`, keeping `UNKNOWN`), `404` clears private content (`"Operation unavailable"`), server-side revocation (`401`) and sign-out wipe private state and return to enrollment.
+
+These browser-context tests run in `jsdom` against a contract-matched WW-13 backend simulator. Real HTTP/PostgreSQL approval races are separately verified in `TestOperatorAPI` (WW-13). Visual Chromium layout, responsive screenshots, live SSE updates (WW-15), and screen-reader speech output remain untested.
+
 ## Reproduction
 
-- `make validate db-config` passed, including Go module verification, vet, the race detector, seven embedded PostgreSQL checks, TypeScript and the offline reader.
-- `make db-isolated` passed both live cluster runs. `make walkthrough` also checked cross-run parity and wrote the JSON report.
-- `go test -count=6 ./internal/proposal ./internal/lab ./internal/policy` passed on the host.
+- `make validate db-config` passed, including Go module verification, vet, the race detector, eight embedded PostgreSQL checks, TypeScript and the offline reader.
+- `make web-build` built both `web/dist/index.html` and `web/dist-operator/operator.html` and passed 3/3 `node --test web/test/*.test.mjs` checks.
+- `make db-check` passed on one fresh Docker Compose PostgreSQL 17 volume; `make db-isolated` passed both fresh PostgreSQL 17.12 guest clusters. `node scripts/walkthrough.mjs` checked cross-run parity and wrote the JSON report.
+- `go test -race -v -count=1 ./internal/operatorapi`, `go test -count=1 ./internal/readback ./internal/verify`, and `go vet -tags dbintegration ./...` passed on the host.

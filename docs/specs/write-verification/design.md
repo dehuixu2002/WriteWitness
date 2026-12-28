@@ -127,6 +127,30 @@ Each invocation of `ww recover WORKSPACE RUN` takes up to eight due jobs in one 
 
 This is a manually triggered lab sweep. It needs the original databases and a trusted launcher. Stopping the sweeps leaves work pending. A crash before the send can leave an approved write permanently unperformed.
 
+## WW-12 · Attribution, pagination and finality
+
+Retain one active synthetic target window and separate window scope (`run_id`) from change provenance (`source`). Adding a dedicated `ww_background` group role lets the trusted harness write unrelated ticket updates through `lab_api.append_background_change`, while `ww_fixture` stays restricted to `lab_api.append_change` (`source = 'operation'`). Rejected alternatives: letting `ww_fixture` self-declare `background=true` would weaken attribution integrity; filtering `observed_changes` by `WHERE operation_id = $1` without an independent completeness proof would hide background or unattributed rows.
+
+Both write paths and `lab_api.seal_window` contend on the same `target.active_scope` row lock, so `record_count` advances atomically with each committed insert and rolls back on abort. `target.active_scope` adds `mask_attribution` (default `false`), set only through `lab_api.start_attributed_window`. `lab_api.observed_changes` joins on `run_id` alone so background and masked rows stay visible, hides `operation_id` on background rows, and nulls both `source` and `operation_id` when `mask_attribution` is true.
+
+`internal/readback` reads window metadata and keyset pages (`change_id > after ORDER BY change_id LIMIT pageSize + 1`) inside one read-only repeatable-read transaction, deduplicates identical replayed rows, rejects disagreeing copies as `inconsistent_change`, stops on cursor stalls, page/row/raw-byte/JSON-byte caps (default 8 rows/page, 8 pages, 64 unique IDs, 64 KiB), and releases the target snapshot before writing to the journal. `Observation.RecordCount` counts all window rows (including background), whereas journal `Evidence.Changes` counts only reliably attributed self-operation rows (capped at 2, `-1` if unavailable).
+
+In `internal/verify`, global missing identity fields still abstain immediately, whereas a per-row missing `operation` or `kind` marks the batch incomplete without suppressing an uncontradicted, reliably attributed violation on another row. Ordinal change IDs (`c9` before `c10`) sort numerically so paging order cannot alter the first conflict reason.
+
+## WW-13 · Scoped operator API
+
+`internal/operatorapi` exposes a loopback-oriented, same-origin HTTP adapter over the existing PostgreSQL reviewer functions without registering any operator path as an MCP tool. Because the database authenticates reviewers by `session_user`, each enrolled principal binds to its own dedicated `PostgresReviewer` connection (serialized via mutex, never a shared login pool).
+
+A trusted launcher issues random 32-byte one-time enrollment tokens stored only as SHA-256 digests. `POST /api/v1/session` atomically consumes the token from a strict JSON body (never from a URL), creates a random `HttpOnly` + `SameSite=Strict` session cookie (with `Secure` on TLS or when configured) and returns a per-session CSRF token. Every request enforces exact `Host` matching, `Origin` (and `Sec-Fetch-Site`) checks, no query parameters, `Cache-Control: no-store`, opaque `X-Request-Id`, and redacted structured audit logs free of tokens, cookies, CSRF values and note bodies.
+
+`journal.active_reviewer(ws)` and `journal.review_snapshot(ws, rid, batch)` are added in `db/sql/dispatch.sql` for `ww_reviewer` only so `GET /api/v1/runs/{run}/snapshot` verifies assignment liveness and reads the redacted queue summary plus stream watermark inside one read-only repeatable-read transaction without accepting a client-supplied workspace. `GET /api/v1/operations/{handle}` returns the private card with `ETag: "<version>"`. `POST /decision` and `POST /acknowledgement` require `X-CSRF-Token` and `If-Match`, returning byte-identical `404` responses for foreign and nonexistent handles before invoking the atomic database functions, and `412` on stale versions. `DELETE /api/v1/session` revokes the session and clears the cookie. SSE streaming belongs to WW-15.
+
+## WW-14 · Operator approval interaction
+
+Keep the offline report (`web/index.html` → `web/dist/index.html`) completely separate from the interactive operator console (`web/operator.html` → `web/dist-operator/operator.html` via `web/vite.operator.config.ts`). The operator bundle stores CSRF tokens only in React memory (never `localStorage`, `sessionStorage`, or URLs) and clears all private card data on `401` or sign-out.
+
+State is split into authoritative server data, in-flight submission phase (`idle` / `sending` / `verifying`), and local UI navigation (`run`, `filter`, `selectedHandle`, `mobileView`). Monotonic sequence counters discard late older `GET` responses. Decisions never update optimistically; if a `POST` loses its reply or hits `5xx`, buttons remain disabled while the UI issues a read-only `GET` to converge on server state without resending the write. Desktop shows a two-column queue and immutable detail view with visible whitespace, quoted body and byte count; narrow viewports switch between queue and detail (`data-mobile-view`) with `ArrowUp`/`ArrowDown`/`Home`/`End` navigation, `Escape` / Back return, and focus restoration preserving the active filter.
+
 ## Future persistent path
 
 ```mermaid

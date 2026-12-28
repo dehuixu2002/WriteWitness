@@ -238,3 +238,65 @@ func TestAlternateContractIsExplicit(t *testing.T) {
 		t.Fatal("contract expanded write quota")
 	}
 }
+
+func TestProvenConflictSurvivesPartialAttributionAndTruncation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*verify.Observation)
+	}{
+		{
+			name: "public plus unattributed row",
+			edit: func(o *verify.Observation) {
+				o.Changes[0].Visibility = "public"
+				o.Changes = append(o.Changes, verify.Change{ID: "c2", Kind: "status.changed", Ticket: "T-42"})
+				o.RecordCount = 2
+			},
+		},
+		{
+			name: "unattributed row before public",
+			edit: func(o *verify.Observation) {
+				pub := o.Changes[0]
+				pub.ID = "c2"
+				pub.Visibility = "public"
+				o.Changes = []verify.Change{{ID: "c1", Kind: "status.changed", Ticket: "T-42"}, pub}
+				o.RecordCount = 2
+			},
+		},
+		{
+			name: "public plus truncated page",
+			edit: func(o *verify.Observation) {
+				o.Changes[0].Visibility = "public"
+				o.RecordCount = 2
+				o.Complete = false
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := input(t, "input-03.json")
+			tc.edit(&v.Observation)
+			if got := verdict(t, v); got != (verify.Result{Verdict: verify.Conflict, Reason: "wrong_visibility"}) {
+				t.Fatalf("got %+v, want CONFLICT wrong_visibility", got)
+			}
+		})
+	}
+
+	// Exact note plus one unattributed row must still abstain (A03).
+	v := input(t, "input-03.json")
+	v.Observation.Changes = append(v.Observation.Changes, verify.Change{ID: "c2", Kind: "status.changed", Ticket: "T-42"})
+	v.Observation.RecordCount = 2
+	if got := verdict(t, v); got != (verify.Result{Verdict: verify.Unknown, Reason: "missing_identity"}) {
+		t.Fatalf("got %+v, want UNKNOWN missing_identity", got)
+	}
+
+	// Numeric ordinal order keeps c9 ahead of c10 regardless of page order.
+	c9 := verify.Change{ID: "c9", NoteID: "n9", Operation: "demo-op", Kind: "note.created", Ticket: "T-42", Visibility: "public", Body: "Reviewed"}
+	c10 := verify.Change{ID: "c10", NoteID: "n10", Operation: "demo-op", Kind: "note.created", Ticket: "T-42", Visibility: "internal", Body: "Reviewed "}
+	for _, rows := range [][]verify.Change{{c10, c9}, {c9, c10}} {
+		v := input(t, "input-03.json")
+		v.Observation.Changes = rows
+		v.Observation.RecordCount = 2
+		if got := verdict(t, v); got != (verify.Result{Verdict: verify.Conflict, Reason: "wrong_visibility"}) {
+			t.Fatalf("order %v..: got %+v, want CONFLICT wrong_visibility", rows[0].ID, got)
+		}
+	}
+}

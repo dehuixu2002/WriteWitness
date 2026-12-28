@@ -196,3 +196,35 @@ test("a redacted PostgreSQL snapshot replays offline and rejects edits", async (
     }
   })
 })
+
+test("background provenance stays distinct from operation rows and hides when masked", async () => {
+  await withFreshDatabase(async db => {
+    await db.exec(await sql("sql/ticket"))
+    await db.transaction(async tx => {
+      await tx.exec("SET LOCAL ROLE ww_controller")
+      const { rows: [w] } = await tx.query("SELECT lab_api.start_attributed_window('demo-op', false, false) AS run_id")
+      await tx.exec("SET LOCAL ROLE ww_background")
+      await tx.query("SELECT lab_api.append_background_change($1,'status.changed','T-42','internal',NULL)", [w.run_id])
+      await tx.exec("SET LOCAL ROLE ww_fixture")
+      await tx.query("INSERT INTO lab_api.append_change VALUES ($1,'demo-op','note.created','T-42','internal','Reviewed')", [w.run_id])
+      await tx.exec("SET LOCAL ROLE ww_observer")
+      const { rows } = await tx.query("SELECT change_id, source, operation_id, kind FROM lab_api.observed_changes ORDER BY change_id")
+      assert.deepEqual(rows.map(r => [Number(r.change_id), r.source, r.operation_id, r.kind]), [
+        [1, "background", null, "status.changed"],
+        [2, "operation", "demo-op", "note.created"],
+      ])
+      await tx.exec("SET LOCAL ROLE ww_controller")
+      const { rows: [masked] } = await tx.query("SELECT lab_api.start_attributed_window('demo-op', true, true) AS run_id")
+      await tx.exec("SET LOCAL ROLE ww_background")
+      await tx.query("SELECT lab_api.append_background_change($1,'status.changed','T-42','public',NULL)", [masked.run_id])
+      await tx.exec("SET LOCAL ROLE ww_fixture")
+      await tx.query("INSERT INTO lab_api.append_change VALUES ($1,'demo-op','note.created','T-42','public','Reviewed')", [masked.run_id])
+      await tx.exec("SET LOCAL ROLE ww_observer")
+      const { rows: hidden } = await tx.query("SELECT source, operation_id, visibility FROM lab_api.observed_changes ORDER BY change_id")
+      assert.deepEqual(hidden, [
+        { source: null, operation_id: null, visibility: null },
+        { source: null, operation_id: null, visibility: null },
+      ])
+    })
+  })
+})

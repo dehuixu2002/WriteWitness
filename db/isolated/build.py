@@ -97,5 +97,6 @@ if __name__ == "__main__":
                  "db/sql/events.sql", "db/sql/dispatch.sql", "db/sql/review.sql", "db/sql/journal.sql", "db/sql/ticket.sql", "db/sql/roles.sql", "db/sql/databases.sql"):
         add("ww/" + name, stat.S_IFREG | 0o644, (ROOT / name).read_bytes())
     add("ww/bin/proposal.test", stat.S_IFREG | 0o755, (CACHE / "proposal.test").read_bytes())
+    add("ww/bin/operator.test", stat.S_IFREG | 0o755, (CACHE / "operator.test").read_bytes())
     add("ww/bin/ww", stat.S_IFREG | 0o755, (CACHE / "ww").read_bytes())
     pack()
