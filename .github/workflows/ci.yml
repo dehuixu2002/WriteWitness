@@ -89,3 +89,39 @@ jobs:
           for nid in $(docker network ls -q --filter "label=com.writewitness.demo=true"); do
             docker network rm "$nid" >/dev/null 2>&1 || true
           done
+
+  verify-report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+      - name: Run WW-19 single-pass regression report gate
+        env:
+          WW_REPORT_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          go build -trimpath -o bin/ww ./cmd/ww
+          bin/ww verify-report --out-dir artifacts/verify-report --source github-actions > /dev/null
+      - name: Publish safe Markdown summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary="artifacts/verify-report/summary.md"
+          if [ -s "$summary" ] && head -n 1 "$summary" | grep -qx '## WriteWitness PR Regression Report'; then
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          else
+            cat <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          ## WriteWitness PR Regression Report
+
+          - **Status:** `invalid` (exit `2`)
+          - **Reason:** report generation failed or summary failed validation; no untrusted file published.
+          EOF
+          fi

@@ -1,8 +1,8 @@
 # Implementation plan · Write verification
 
-The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-01/WW-02. WW-14 built the operator console (`web/dist-operator/operator.html`); WW-15 added the bounded SSE stream (`GET /api/v1/runs/{run}/events`); WW-16 added the standalone read-only evidence timeline (`web/dist-timeline/timeline.html`); WW-17 added the blinded verifier mutation suite (`internal/mutation`, `ww mutate`); WW-18 packaged the loopback six-minute demo (`make demo-lab`, `docs/demo.md`).
+The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-01/WW-02. WW-14 built the operator console (`web/dist-operator/operator.html`); WW-15 added the bounded SSE stream (`GET /api/v1/runs/{run}/events`); WW-16 added the standalone read-only evidence timeline (`web/dist-timeline/timeline.html`); WW-17 added the blinded verifier mutation suite (`internal/mutation`, `ww mutate`); WW-18 packaged the loopback six-minute demo (`make demo-lab`, `docs/demo.md`); WW-19 added the single-pass PR regression report (`make verify-report`, `internal/report`).
 
-See the [validation record](../../validation.md). The next feature is WW-19. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). The next planned items are WW-20 (P1) and WW-22 (P0). WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -157,10 +157,11 @@ See the [validation record](../../validation.md). The next feature is WW-19. WW-
 
 ## Week 7
 
-- [ ] 19. WW-19 · Produce a PR regression report
+- [x] 19. WW-19 · Produce a PR regression report
   - Generate versioned JSON, JUnit and a redacted Markdown summary with a minimal failing pair. Add a read-only Actions job.
   - Acceptance — A deliberately weakened candidate blocks the local quality gate and links to a stable case ID.
   - Test — Test clean, failing, invalid and incomplete reports. Reject secret markers and incompatible contract versions.
+  - Evidence — `internal/report` + `cmd/ww/report.go` (`bin/ww verify-report`, `make verify-report`) generates `artifacts/verify-report/{report.json,junit.xml,summary.md}` from one official `ww.mutation-suite.v2` (`ww.mutation-manifest.v2`) pass with strict 3-state exit codes (`0` pass, `1` fail, `2` invalid). `internal/report/report_test.go` (3/3 `-race`) covers clean consistency, degraded reference (`verdict_error` and `reason_only`), surviving mutant (`drop-collateral`), `M03` input drift, all-erroring candidate (`N/A` rate on zero valid predictions, zero raw error text leaked), missing/duplicate manifest, unknown manifest/schema, stale report removal, secret/absolute-path sentinel rejection, HTML/script escaping, and real compiled-binary `0`/`1`/`2` verification via `go build -overlay`. Read-only `verify-report` job added to `.github/workflows/ci.yml`.
   - P0 · 5 h · Requires WW-17
   - _Requirements: 9.1, 9.3, 10.3_
 

@@ -181,6 +181,12 @@ Keep `compose.yaml` untouched and add a dedicated `compose.demo.yaml` (default p
 
 On a fresh volume (`mode: "fresh"`), `ww demo-serve` seeds five scripted reference cases (`exact`, `public`, `masked-internal`, `dropped`, `before`) through real MCP stdio subprocesses (`_demo_fixture` + `readback.CaptureWithContract`), exports their redacted `ww.journal.v1` histories, computes the `ww mutate` report, and leaves `ww18-live-approval` at `PENDING v1` for manual human approval. Only after a human approves in `/operator.html` does the single-shot background dispatcher claim, execute `add_note` once, seal, inspect, and export `live-approval.json`. On a retained-volume restart (`mode: "resumed"`), existing proposals and case runs are verified read-only without reseeding or resending claimed writes, and `demo-lab.sh` probes `127.0.0.1:$PORT/healthz` before returning. `demo-lab-reset` refuses to delete volumes or containers lacking `com.writewitness.demo=true` and `com.writewitness.project=<project>`.
 
+## WW-19 · PR regression report
+
+`internal/report` and `bin/ww verify-report` (`make verify-report`) convert **one** official `mutation.Run(DefaultSuite(), DefaultCandidates())` evaluation into three consistent artifacts under the ignored `artifacts/verify-report/` directory: versioned JSON (`ww.pr-report.v1`), JUnit XML (`encoding/xml`), and redacted Markdown (`summary.md` for GitHub Actions Job Summary). Prior output files are removed before writing atomically so a failed or interrupted run can never leave a stale green report behind.
+
+Exit codes strictly preserve three states on the compiled binary: `0` (`pass`), `1` (valid evaluation where `reference` regressed or an expected-killed control survived), and `2` (`invalid` manifest, input digest drift, execution error, zero valid predictions, incompatible schema/manifest version, unsafe metadata/output sentinel, or write error). Expected-killed weak baselines (`id-only`, `always-unknown`) and handcrafted mutants (`6`) are reported separately from `reference` regressions; zero denominators render as `N/A`; failure breakdowns distinguish `verdict_error`, `reason_only`, and `invalid_execution`. Dynamic tokens pass strict allowlists and secret/absolute-path redaction guards across all three formats. A separate read-only `verify-report` GitHub Actions job (`permissions: contents: read`, `persist-credentials: false`, no PR comments, no external AI) publishes only a validated `summary.md` or a static safe failure notice.
+
 ## Future persistent path
 
 ```mermaid

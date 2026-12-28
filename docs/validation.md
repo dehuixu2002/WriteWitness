@@ -283,7 +283,24 @@ All 11 malformed/incomplete/oracle-mismatch/unknown-role/nil-Run manifest probes
 | Clean separate-directory check | pass (`14s`) | Same macOS machine, clean temp dir from `git archive` + WW-18 files (zero `node_modules/`, `bin/`, `artifacts/`, `.local/`; reused cached `postgres:17` and host Go toolchain); `mode: fresh`, `5/5` `bin/ww replay`, clean reset |
 | Real Chromium verification | blocked | `chrome_devtools` MCP returned `EPERM: operation not permitted` reading `DevToolsActivePort` (macOS Files & Folders permission). Not substituted with `jsdom` or Node `fetch` |
 
-The 6-minute target is a walkthrough schedule and has not been timed end-to-end with a live human presenter yet.
+The 6-minute target is a walkthrough schedule and has not been timed end-to-end with a live human presenter yet. WW-18 initially merged in `ebeb03b` ([branch CI #52369362044](https://github.com/dehuixu2002/WriteWitness/actions/runs/52369362044), [main CI #52369938229](https://github.com/dehuixu2002/WriteWitness/actions/runs/52369938229)).
+
+## WW-17 & WW-18 review fixes · Input digest pins, minimal env, Chromium E2E, and CI job
+
+1. **Pinned `RawInput` SHA-256 digests (`f2b45bd`, `ww.mutation-manifest.v2`)**: Swapping `M03-background-only-exact`'s `RawInput` for `M01-exact` while keeping metadata intact previously returned `pass / true`; it now returns `invalid / false` with `input_digest_mismatch:M03-background-only-exact` while keeping intentional identical pairs (`M23==M24`, `M25==M26`, `M08==M01`, `M27==M01`, `M28==M04`) valid.
+2. **Demo fixture minimal environment (`cmd/ww/demo.go`)**: `buildDemoFixtureCmd` now sets an explicit minimal `cmd.Env` (`WW_DEMO_CHILD=1`, `GORACE=atexit_sleep_ms=0`) matching `internal/lab/transport.go`; `TestDemoFixtureMinimalEnv` confirms synthetic sentinels are not inherited (boolean assertion only).
+3. **Dual browser contexts vs shared-session `403`, `#run=` prefill, and `inspect-ports`**: `TestDemoSharedCookieCSRF403VsSeparateSessions412` verifies shared cookies trigger `403` CSRF protection while separate contexts produce `200`/`412`. `/operator.html#run=ww18-live-approval` prefills the demo run ID while keeping `ww13-demo` as the default. `scripts/demo-lab.sh inspect-ports` inspects port bindings using the exact launcher context without leaking secrets; `demo-lab-smoke.mjs` parses JSON structurally to handle Linux Docker's `"5432/tcp":null` image `EXPOSE` metadata alongside macOS Docker Desktop.
+4. **Content-fingerprinted builds, partial init, and unknown call counts**: `scripts/demo-lab.sh` tracks separate SHA-256 `go.fingerprint` and `web.fingerprint` values (verified across clean build, no-change cache hit, web-only rebuild, and Go-only rebuild). `classifyDemoInitState` fails closed with scoped reset instructions when a volume is partially initialized, and `resolveLiveCounts` reports `unknown` (never `0`) when a claimed resumed volume lacks a matching manifest and labels cached counts `1 (cached)`.
+5. **Automated standalone dual-context Chromium E2E & `demo-smoke` CI job**: `scripts/demo-chromium-e2e.mjs` drives two isolated `BrowserContext`s without accessing any personal Chrome profile or `DevToolsActivePort` and without saving screenshots, videos, or traces. Verified locally on `HeadlessChrome/160.0.8195.19` (`setup=11.19s`, `browser=2.28s`) and on Linux CI (`Chrome/158.0.8127.0`, `setup=17.52s`, `browser=16.46s`) in [branch CI #52375852811](https://github.com/dehuixu2002/WriteWitness/actions/runs/52375852811) alongside `local-lab` and the upgraded `demo-lab-smoke.mjs` (all 7 checks pass). This is an automated test, not a human usability session.
+
+## WW-19 · PR regression report and 3-state quality gate
+
+`internal/report` and `bin/ww verify-report` (`make verify-report`) produce `artifacts/verify-report/{report.json,junit.xml,summary.md}` from a single official `ww.mutation-suite.v2` (`ww.mutation-manifest.v2`) run.
+
+- Exit codes verified directly on compiled binaries (`TestExecutableVerifyReportThreeExitStatesViaOverlay` using `go build -overlay`): `0` (`pass`), `1` (surviving `drop-collateral` mutant or regressed `reference`), `2` (`invalid` manifest, input drift, execution error, incompatible schema/manifest, unsafe sentinel/path, or write error).
+- `report.json` (`ww.pr-report.v1`), `junit.xml` (`10` testcases: `1` invariant + `9` candidates), and `summary.md` agree on exact counts, denominators (`N/A` on zero valid predictions), role separation (`reference`, `2` weak baselines, `6` mutants), and `verdict_error` / `reason_only` / `invalid_execution` breakdowns.
+- Stale green outputs are removed before atomic replacement. Secret markers, raw candidate error strings, and absolute private paths are rejected without echoing values.
+- A read-only `verify-report` job in `.github/workflows/ci.yml` (`permissions: contents: read`, `persist-credentials: false`, no PR comments, no external AI) publishes only a validated `summary.md` or a static safe failure notice.
 
 ## Reproduction
 
