@@ -190,10 +190,27 @@ async function main() {
     const coldMsA = Date.now() - t0
     const baseA = `http://127.0.0.1:${portA}`
 
-    // Verify postgres has NO published host ports at all using the launcher's inspect-ports helper.
+    // Verify postgres has NO published host ports at all and demo binds ONLY 127.0.0.1:<portA>:18080.
+    // Note: Docker Engine on Linux may include image EXPOSE keys with null bindings (e.g. "5432/tcp":null).
     const portsOut = runLauncher("inspect-ports", projA, portA).stdout
-    assert.match(portsOut, /^postgres: \{"5432\/tcp":null\}/m, `unexpected postgres port bindings: ${portsOut}`)
-    assert.match(portsOut, new RegExp(`^demo: \\{"18080/tcp":\\[\\{"HostIp":"127\\.0\\.0\\.1","HostPort":"${portA}"\\}\\]\\}`, "m"), `unexpected demo port bindings: ${portsOut}`)
+    const portLines = Object.fromEntries(
+      portsOut.trim().split(/\r?\n/).map((line) => {
+        const idx = line.indexOf(": ")
+        assert.ok(idx > 0, `unexpected inspect-ports line: ${line}`)
+        return [line.slice(0, idx), JSON.parse(line.slice(idx + 2))]
+      }),
+    )
+    assert.ok(portLines.postgres && typeof portLines.postgres === "object", `missing postgres ports: ${portsOut}`)
+    for (const [k, v] of Object.entries(portLines.postgres)) {
+      assert.equal(v, null, `postgres must not publish host port for ${k}: ${JSON.stringify(v)}`)
+    }
+    assert.ok(portLines.demo && typeof portLines.demo === "object", `missing demo ports: ${portsOut}`)
+    assert.deepEqual(portLines.demo["18080/tcp"], [{ HostIp: "127.0.0.1", HostPort: String(portA) }])
+    for (const [k, v] of Object.entries(portLines.demo)) {
+      if (k !== "18080/tcp") {
+        assert.equal(v, null, `demo must not publish host port for ${k}: ${JSON.stringify(v)}`)
+      }
+    }
     recordCheck("zeroHostDbPort", true)
 
     const stateA = path.join(root, ".local", "demo-lab", projA, "state")
