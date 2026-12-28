@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"writewitness.local/ww/internal/lab"
+	"writewitness.local/ww/internal/mutation"
 	"writewitness.local/ww/internal/policy"
 	"writewitness.local/ww/internal/proposal"
 	"writewitness.local/ww/internal/strictjson"
@@ -99,6 +100,21 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			enc := json.NewEncoder(out)
 			enc.SetIndent("", "  ")
 			return enc.Encode(result)
+		case "mutate":
+			rep := mutation.Run(mutation.DefaultSuite(), mutation.DefaultCandidates())
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(rep); err != nil {
+				return err
+			}
+			switch rep.Status {
+			case mutation.StatusPass:
+				return nil
+			case mutation.StatusFail:
+				return exitError{code: 1, msg: "mutation suite regression detected"}
+			default:
+				return exitError{code: 2, msg: "mutation suite invalid or incomplete"}
+			}
 		case "demo":
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
@@ -111,11 +127,21 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return enc.Encode(result)
 		}
 	}
-	return fmt.Errorf("usage: ww check < input.json | ww replay < history.json | ww demo | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww recover WORKSPACE RUN | ww review HANDLE | ww acknowledge HANDLE VERSION | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
+	return fmt.Errorf("usage: ww check < input.json | ww replay < history.json | ww mutate | ww demo | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww recover WORKSPACE RUN | ww review HANDLE | ww acknowledge HANDLE VERSION | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
 }
+type exitError struct {
+	code int
+	msg  string
+}
+
+func (e exitError) Error() string { return e.msg }
+
 func main() {
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "ww:", err)
+		if ee, ok := err.(exitError); ok {
+			os.Exit(ee.code)
+		}
 		os.Exit(2)
 	}
 }

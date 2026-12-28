@@ -1,8 +1,8 @@
 # Implementation plan · Write verification
 
-The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. WW-14 built the separate operator console (`web/dist-operator/operator.html`); WW-15 added the bounded SSE stream (`GET /api/v1/runs/{run}/events`) and client live-update toggle; the evidence timeline (WW-16) remains pending.
+The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-01/WW-02. WW-14 built the operator console (`web/dist-operator/operator.html`); WW-15 added the bounded SSE stream (`GET /api/v1/runs/{run}/events`); WW-16 added the standalone read-only evidence timeline (`web/dist-timeline/timeline.html`); WW-17 added the blinded verifier mutation suite (`internal/mutation`, `ww mutate`).
 
-See the [validation record](../../validation.md). The next feature is WW-16. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). The next feature is WW-18. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -131,17 +131,19 @@ See the [validation record](../../validation.md). The next feature is WW-16. WW-
 
 ## Week 6
 
-- [ ] 16. WW-16 · Show the evidence timeline
+- [x] 16. WW-16 · Show the evidence timeline
   - Render a searchable run view, ordered timeline, selected predicate, source coverage, read-only recheck and pause control.
   - Acceptance — One link opens the exact observation. Users can explain why a reported success stayed unknown.
   - Test — Replay 10,000 rows, profile interactions and verify keyboard, offline, partial and no-results states.
+  - Evidence — Standalone offline build `web/dist-timeline/timeline.html` (`271.16 kB`, zero external assets, zero `fetch`/API/SSE/storage code, approval snapshot cap `64` and SSE page cap `32` unchanged). Enforces `replay.go`/`events.sql` semantics, `O(n log n)` interval gap counting, `8 MiB`/`20,000`-event import limits, separate structure/evidence/checksum indicators (`Structure only · checksum not verified`), and joint `stream`/`op`/`seq` deep-link validation. `web/test/timeline.test.mjs` (5/5) cross-checks all 4 embedded `exported_fixture` samples (`masked-internal`, `public`, `dropped`, `before`) directly against `bin/ww replay` without relying on untracked `artifacts/`, verifies non-replayable labels fail `bin/ww replay`, tests mismatched deep links, orphan/unknown events, sparse `5e9` gap, pause/resume buffering (clearing checksum), and 10,000-row synthetic replay (`parse=6.9ms`, `analyze=7.0ms`, `filter=1.0ms`, `recheck=9.1ms`, `domRows=15/10000`).
   - P0 · 5 h · Requires WW-12, WW-14, WW-15
   - _Requirements: 4.4, 8.3, 8.4_
 
-- [ ] 17. WW-17 · Create the verifier mutation suite
+- [x] 17. WW-17 · Create the verifier mutation suite
   - Implement field and coverage mutations, paired observations, pure verifier input, independent grading and an ID-only baseline.
   - Acceptance — The weak baseline fails the visibility pair. A permanent abstainer fails utility. The good candidate passes required controls.
   - Test — Use blinded input equality, deliberate duplicate and collateral changes, field restoration and independent expected verdict review.
+  - Evidence — `internal/mutation` (`ww mutate`, schema `ww.mutation-suite.v2`, manifest `ww.mutation-manifest.v1`) evaluates 28 blinded `verify.Input` cases across 9 pinned candidates (`1` reference, `2` baselines, `6` mutants; fresh strict JSON decode per call, `bench/visibility/grader` untouched). Formal gate checks exact manifest membership, pre-mask world-difference proofs (`P1-visibility`, `P2-body`), mutate-then-restore proof (`M08`), and rejects candidate errors/decode failures/invalid verdicts as `status: "invalid"` (never `killed: true` or `ok: true`, exit `2`; regression `fail` exits `1`). `reference` scored `28/28` exact (`0` false confirmations/conflicts/abstentions), all 8 baselines/mutants cleanly killed (`id-only`: `verdict=6/28, exact=0/28, fc=20`; `always-unknown`: `verdict=13/28, exact=0/28, fabst=15`; `drop-collateral`/`skip-restoration`: `27/28` single-case kills). Research helper `RunResearch` serves `bench/visibility` and `peeker` tests without granting official pass.
   - P0 · 6 h · Requires WW-01, WW-12
   - _Requirements: 4.1, 4.3, 9.1_
 

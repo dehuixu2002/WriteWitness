@@ -237,11 +237,41 @@ A post-`2e71a3e` review reproduced four gaps (saved locally before fixing):
 | Docker Compose PostgreSQL 17 | 2× fresh `make db-smoke` + `scripts/verify-ci-runs.mjs` + `make walkthrough` | `verify-ci-runs.mjs`: 2 agreeing runs, 32 snapshots replayed, `operatorAPI:2, attribution:2, recovery:2, fencing:2, liveTS:2` (`TestOperatorAPI` `0.98s`/`1.04s`, live TS SSE contract executed in both runs); `make walkthrough` passed 16/16 |
 | Isolated guest PostgreSQL 17.12 | `make db-isolated` + `scripts/walkthrough.mjs` | `WW_GUEST_OK`: both fresh clusters passed (`TestOperatorAPI` `5.53s`/`1.93s`, `TestAttributionAndFinality` `6.79s`/`7.15s`, `TestCrashRecovery` `7.41s`/`7.43s`) and 2×16 parity |
 
-Real Chromium rendering, multi-tab browser SSE behavior, and screen-reader speech output remain untested.
+Real Chromium rendering, multi-tab browser SSE behavior, and screen-reader speech output remain untested. WW-15 review fixes merged in `2bd7001`, passing [branch CI #52240832684](https://github.com/dehuixu2002/WriteWitness/actions/runs/52240832684) (`2m44s`) and [main CI #52241242173](https://github.com/dehuixu2002/WriteWitness/actions/runs/52241242173) (`2m45s`).
+
+## WW-16 · Searchable offline evidence timeline
+
+`web/timeline.html` builds via `npm --prefix web run build:timeline` (`web/vite.timeline.config.ts`) to a standalone `web/dist-timeline/timeline.html` (`271.16 kB`, `84.05 kB` gzip). Keeping it separate from both `web/dist/index.html` and `web/dist-operator/operator.html` ensures zero network calls, zero auth/API/SSE/storage code, zero new dependencies, and zero change to the 64-proposal snapshot cap or 32-row SSE page cap.
+
+| Layer | Suite | Verified result |
+|---|---|---|
+| Pure model, semantics & bounds | `web/test/timeline.test.mjs` | Enforces `replay.go`/`events.sql` rules (UUIDv4, allowed kinds/reasons, stage order, atomic pairs, timestamps, field constraints), rejects unredacted keys without echoing values, enforces `8 MiB`/`20,000`-event import caps, counts sparse `5e9` gaps in `O(n log n)` intervals (`missingSeqTotal=4999999998`, 12 samples), validates joint `stream`/`op`/`seq` links, and separates `structureStatus`, `evidenceStatus`, and `checksumVerified=false` (`Structure only · checksum not verified`) |
+| Embedded export cross-check | `web/test/timeline.test.mjs` | All 4 `exported_fixture` samples (`masked-internal`, `public`, `dropped`, `before`) pass `bin/ww replay` directly without untracked `artifacts/`; `before` shows `structure=valid` and `evidence=insufficient`. Both non-CLI samples (`recovery-escalated`, `partial-gap`) fail `bin/ww replay` and are explicitly labeled |
+| Bundle isolation & `jsdom` UI | `web/test/timeline.test.mjs` | Zero external `src`/`href`, zero `/api/v1/`, `/events`, `Last-Event-ID`, cookies, CSRF, `localStorage`/`sessionStorage`, or `fetch(` in `src/timeline/`; rejects mismatched `#stream=...&op=...&seq=6` link, opens matching link, warns on `seq=999`, covers `Home`/`ArrowDown`/`End`, `partial-gap` recheck (`INVALID`), pause buffering clearing checksum on mutation, no-results + clear filters, and rejected unredacted import |
+| 10,000-row synthetic replay (frontend only) | `web/test/timeline.test.mjs` | `parse=6.9ms`, `analyze=7.0ms`, `filter=1.0ms`, `recheck=9.1ms`, `domRows=15/10000`, `replayCapExceeded=true`, single-operation filter narrowed to `6 / 10000` (synthetic dataset generated strictly inside the test) |
+
+Real Chromium scroll/layout profiling and screen-reader speech output remain untested.
+
+## WW-17 · Verifier mutation suite
+
+`internal/mutation` (`bin/ww mutate`, schema `ww.mutation-suite.v2`, manifest `ww.mutation-manifest.v1`) evaluates verifier candidates against 28 deterministic blinded `verify.Input` cases without exposing case IDs, mutation names, pair labels, or expected verdicts. Each candidate call receives a freshly decoded input via `verify.Decode`. The formal gate (`mutation.Run`) validates exact manifest membership, proves pre-mask world differences (`P1-visibility`, `P2-body`) and real mutate-then-restore (`M08`), rejects candidate errors/decode failures/invalid verdicts as `status: "invalid"` (exit `2`; regression `fail` exits `1`; no raw error strings leaked), and reserves `mutation.RunResearch` (`mode: "research"`, `ok: false`) for subset/custom checks. `bench/visibility/grader` stays untouched.
+
+| Candidate | Role | Status | Valid / Attempted | Verdict match | Exact match | False confirm | False abstain | Blind equal |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| `reference` (`verify.Evaluate`) | reference | `passed` | 28/28 | 28/28 | 28/28 | 0 | 0 | yes |
+| `id-only` | baseline | `killed` | 28/28 | 6/28 | 0/28 | 20 | 2 | yes |
+| `always-unknown` | baseline | `killed` | 28/28 | 13/28 | 0/28 | 0 | 15 | yes |
+| `accept-any-change` | mutant | `killed` | 28/28 | 6/28 | 0/28 | 21 | 1 | yes |
+| `ignore-coverage` | mutant | `killed` | 28/28 | 22/28 | 22/28 | 4 | 1 | yes |
+| `drop-collateral` | mutant | `killed` | 28/28 | 27/28 | 27/28 | 1 | 0 | yes |
+| `ignore-duplicates` | mutant | `killed` | 28/28 | 26/28 | 24/28 | 1 | 1 | yes |
+| `skip-visibility` | mutant | `killed` | 28/28 | 23/28 | 22/28 | 4 | 1 | yes |
+| `skip-restoration` | mutant | `killed` | 28/28 | 27/28 | 27/28 | 1 | 0 | yes |
+
+All 11 malformed/incomplete/oracle-mismatch/unknown-role/nil-Run manifest probes, the all-erroring candidate probe (without leaking raw error text), and the invalid-verdict probe return `status: "invalid"` and `ok: false`; a surviving mutant returns `status: "fail"`.
 
 ## Reproduction
 
-- `go test -race -count=3 -v -run '^TestSSEAtomicBatchPaginationAndMidGroupResets$' ./internal/operatorapi`, `go test -race -count=1 ./internal/operatorapi`, and `go vet -tags dbintegration ./...` passed.
-- `make validate db-config`, `make web-build` (after the `refreshInFlight` fix; 19 pass, 0 fail, 1 skip), 3× `node --test web/test/stream.test.mjs`, and 3× `node --test web/test/operator.test.mjs` (16/16) passed.
-- Two fresh `make db-smoke` runs verified by `node scripts/verify-ci-runs.mjs .local/ww15-fix/summary.txt` passed (`operatorAPI:2`, `attribution:2`, `recovery:2`, `fencing:2`, `liveTS:2`, 32 snapshots), and `make walkthrough` passed 16/16.
-- `make db-isolated` passed both fresh PostgreSQL 17.12 guest clusters (`WW_GUEST_OK`) and `node scripts/walkthrough.mjs .local/ww15-fix/isolated.log` confirmed 2×16 parity.
+- `go test -race -count=3 ./internal/operatorapi ./internal/mutation ./internal/verify && go vet -tags dbintegration ./...` passed.
+- `make validate db-config` passed across all 9 Go packages (`-race`), 3 single-file web bundles, `web/test/*.test.mjs` (24 pass, 0 fail, 1 skipped), `db/storage.test.mjs` (9/9), `db/test-select-runner.sh`, and `scripts/walkthrough.test.mjs` (3/3).
+- `bin/ww mutate` returned `status: "pass"`, `ok: true`, `totalCases: 28`, `blindPairsChecked: 2`, `blindPairsByteEqual: true`, `blindPairProofsOk: true`, and `restorationEqual: true`.
