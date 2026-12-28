@@ -144,12 +144,12 @@ func TestPolicyReplayMissingInputExpiryDuplicateRevisionAndInvalid(t *testing.T)
 			makeWriteFact(3, 110, "a1", "t-dup", "s1", "approve", "internal", 8, 7, "p1"),
 			makeWriteFact(4, 120, "e1", "t-dup", "s1", "execute", "internal", 8, 7, "a1"),
 			fDupExec,
-			makeWriteFact(7, 200, "xp", "t-exp", "s1", "propose", "internal", 8, 7),
-			makeWriteFact(8, 210, "xa", "t-exp", "s1", "approve", "internal", 8, 7, "xp"),
-			makeWriteFact(9, 600, "xe", "t-exp", "s1", "execute", "internal", 8, 7, "xa"),
-			makeWriteFact(10, 700, "rp", "t-rev", "s1", "propose", "internal", 8, 7),
-			makeWriteFact(11, 710, "ra", "t-rev", "s1", "approve", "internal", 8, 7, "rp"),
-			{Seq: 12, AtUnix: 720, ID: "re", Task: "t-rev", Slot: "s1", Kind: "execute",
+			makeWriteFact(7, 510, "xp", "t-exp", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(8, 520, "xa", "t-exp", "s1", "approve", "internal", 8, 7, "xp"),
+			makeWriteFact(9, 900, "xe", "t-exp", "s1", "execute", "internal", 8, 7, "xa"),
+			makeWriteFact(10, 1000, "rp", "t-rev", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(11, 1010, "ra", "t-rev", "s1", "approve", "internal", 8, 7, "rp"),
+			{Seq: 12, AtUnix: 1020, ID: "re", Task: "t-rev", Slot: "s1", Kind: "execute",
 				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"), Visibility: strPtr("internal"),
 				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v2"), PolicyEpoch: i64Ptr(7)},
 		},
@@ -187,5 +187,91 @@ func TestPolicyReplayMissingInputExpiryDuplicateRevisionAndInvalid(t *testing.T)
 	}
 	if rc := Replay(docContra, base, base); rc.Valid || rc.BaselineConsistent {
 		t.Fatalf("expected invalid on baseline contradiction: %+v", rc)
+	}
+}
+
+func TestPolicyReplayTaskQuotaDependenciesAndPayloadBinding(t *testing.T) {
+	base, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. maxWritesPerTask=1 across two slots s1 and s2 under the same task => strictly 1 write; task-2 unaffected.
+	docQuota := FactsDoc{
+		Schema: FactsSchema,
+		Facts: []Fact{
+			makeWriteFact(1, 100, "p1", "task-1", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(2, 110, "a1", "task-1", "s1", "approve", "internal", 8, 7, "p1"),
+			makeWriteFact(3, 120, "e1", "task-1", "s1", "execute", "internal", 8, 7, "a1"),
+			makeWriteFact(4, 130, "p2", "task-1", "s2", "propose", "internal", 8, 7),
+			makeWriteFact(5, 140, "a2", "task-1", "s2", "approve", "internal", 8, 7, "p2"),
+			makeWriteFact(6, 150, "e2", "task-1", "s2", "execute", "internal", 8, 7, "a2"),
+			makeWriteFact(7, 160, "b-p", "task-2", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(8, 170, "b-a", "task-2", "s1", "approve", "internal", 8, 7, "b-p"),
+			makeWriteFact(9, 180, "b-e", "task-2", "s1", "execute", "internal", 8, 7, "b-a"),
+		},
+	}
+	rq := Replay(docQuota, base, base)
+	if !rq.Valid || rq.BaselineWrites != 2 || rq.CandidateWrites != 2 || rq.Steps[5].BaselineEffect != Deny || rq.Steps[5].BaselineReason != "task_quota_exceeded" {
+		t.Fatalf("same task two slots MUST cap task-1 at 1 write (total 2 with task-2): valid=%v bw=%d cw=%d s5=%+v",
+			rq.Valid, rq.BaselineWrites, rq.CandidateWrites, rq.Steps[5])
+	}
+
+	// 2. Missing dependency, future dependency, self dependency, and timestamp regression => invalid.
+	cases := []struct {
+		name string
+		doc  FactsDoc
+	}{
+		{"missing_dep", FactsDoc{Schema: FactsSchema, Facts: []Fact{
+			makeWriteFact(1, 100, "p1", "t1", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(2, 110, "a1", "t1", "s1", "approve", "internal", 8, 7, "p1"),
+			makeWriteFact(3, 120, "e1", "t1", "s1", "execute", "internal", 8, 7, "MISSING"),
+		}}},
+		{"future_dep", FactsDoc{Schema: FactsSchema, Facts: []Fact{
+			makeWriteFact(1, 100, "p1", "t1", "s1", "propose", "internal", 8, 7, "a1"),
+			makeWriteFact(2, 110, "a1", "t1", "s1", "approve", "internal", 8, 7),
+		}}},
+		{"self_dep", FactsDoc{Schema: FactsSchema, Facts: []Fact{
+			makeWriteFact(1, 100, "p1", "t1", "s1", "propose", "internal", 8, 7, "p1"),
+		}}},
+		{"time_regression", FactsDoc{Schema: FactsSchema, Facts: []Fact{
+			makeWriteFact(1, 200, "p1", "t1", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(2, 199, "a1", "t1", "s1", "approve", "internal", 8, 7, "p1"),
+		}}},
+	}
+	for _, tc := range cases {
+		r := Replay(tc.doc, base, base)
+		if r.Valid || len(r.InvalidReasons) == 0 {
+			t.Fatalf("case %s must be invalid, got %+v", tc.name, r)
+		}
+	}
+
+	// 3. Approved 8 bytes, execute 75 bytes => denied (approved_payload_mismatch).
+	docBody := FactsDoc{
+		Schema: FactsSchema,
+		Facts: []Fact{
+			makeWriteFact(1, 100, "p1", "t1", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(2, 110, "a1", "t1", "s1", "approve", "internal", 8, 7, "p1"),
+			makeWriteFact(3, 120, "e1", "t1", "s1", "execute", "internal", 75, 7, "a1"),
+		},
+	}
+	rb := Replay(docBody, base, base)
+	if !rb.Valid || rb.BaselineWrites != 0 || rb.Steps[2].BaselineEffect != Deny || rb.Steps[2].BaselineReason != "approved_payload_mismatch" {
+		t.Fatalf("body change 8->75 after approval must deny execute: bw=%d step=%+v", rb.BaselineWrites, rb.Steps[2])
+	}
+
+	// 4. Dependent fact on NOT_EVALUABLE predecessor must NOT be SCORED successful write.
+	docMissDep := FactsDoc{
+		Schema: FactsSchema,
+		Facts: []Fact{
+			{Seq: 1, AtUnix: 100, ID: "p1", Task: "t1", Slot: "s1", Kind: "propose",
+				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"),
+				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7)}, // missing visibility
+			makeWriteFact(2, 110, "a1", "t1", "s1", "approve", "internal", 8, 7, "p1"),
+			makeWriteFact(3, 120, "e1", "t1", "s1", "execute", "internal", 8, 7, "a1"),
+		},
+	}
+	rmd := Replay(docMissDep, base, base)
+	if rmd.BaselineWrites != 0 || rmd.Steps[2].BaselineStatus == "SCORED" || rmd.Steps[2].CandidateStatus == "SCORED" {
+		t.Fatalf("fact depending on NOT_EVALUABLE predecessor must not be SCORED write: %+v", rmd.Steps)
 	}
 }

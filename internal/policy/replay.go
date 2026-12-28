@@ -70,49 +70,65 @@ type Divergence struct {
 }
 
 type ReplayReport struct {
-	Schema             string        `json:"schema"`
-	Mode               string        `json:"mode"`
-	Source             string        `json:"source"`
-	BaselineRevision   int64         `json:"baselineRevision"`
-	CandidateRevision  int64         `json:"candidateRevision"`
-	Valid              bool          `json:"valid"`
-	InvalidReasons     []string      `json:"invalidReasons,omitempty"`
-	BaselineConsistent bool          `json:"baselineConsistent"`
-	TotalFacts         int           `json:"totalFacts"`
-	ScorableFacts      int           `json:"scorableFacts"`
-	NotEvaluableFacts  int           `json:"notEvaluableFacts"`
-	ConditionalFacts   int           `json:"conditionalFacts"`
-	StoppedFacts       int           `json:"stoppedFacts"`
-	DivergenceCount    int           `json:"divergenceCount"`
-	FirstDivergence    *Divergence   `json:"firstDivergence,omitempty"`
-	BaselineWrites     int           `json:"baselineWrites"`
-	CandidateWrites    int           `json:"candidateWrites"`
-	ExternalCalls      int           `json:"externalCalls"`
-	Steps              []StepOutcome `json:"steps"`
-	Disclaimer         string        `json:"disclaimer"`
+	Schema                     string        `json:"schema"`
+	Mode                       string        `json:"mode"`
+	Source                     string        `json:"source"`
+	BaselineRevision           int64         `json:"baselineRevision"`
+	CandidateRevision          int64         `json:"candidateRevision"`
+	Valid                      bool          `json:"valid"`
+	InvalidReasons             []string      `json:"invalidReasons,omitempty"`
+	BaselineConsistent         bool          `json:"baselineConsistent"`
+	TotalFacts                 int           `json:"totalFacts"`
+	ScorableFacts              int           `json:"scorableFacts"`
+	NotEvaluableFacts          int           `json:"notEvaluableFacts"`
+	ConditionalFacts           int           `json:"conditionalFacts"`
+	StoppedFacts               int           `json:"stoppedFacts"`
+	DivergenceCount            int           `json:"divergenceCount"`
+	FirstDivergence            *Divergence   `json:"firstDivergence,omitempty"`
+	BaselineWrites             int           `json:"baselineWrites"`
+	CandidateWrites            int           `json:"candidateWrites"`
+	CandidateConditionalWrites int           `json:"candidateConditionalWrites"`
+	ExternalCalls              int           `json:"externalCalls"`
+	Steps                      []StepOutcome `json:"steps"`
+	Disclaimer                 string        `json:"disclaimer"`
+}
+
+type simProposal struct {
+	task       string
+	target     string
+	visibility string
+	bodyBytes  int
+	toolRev    string
+	epoch      int64
 }
 
 type simGrant struct {
-	epoch     int64
-	toolRev   string
-	expiresAt int64
-	active    bool
+	task       string
+	target     string
+	visibility string
+	bodyBytes  int
+	epoch      int64
+	toolRev    string
+	expiresAt  int64
+	active     bool
 }
 
 type simState struct {
-	grants   map[string]simGrant
-	reserved map[string]bool
-	consumed map[string]bool
-	rejected map[string]bool
-	writes   int
+	grants     map[string]simGrant
+	reserved   map[string]simProposal
+	consumed   map[string]bool
+	rejected   map[string]bool
+	taskWrites map[string]int
+	writes     int
 }
 
 func newSimState() *simState {
 	return &simState{
-		grants:   map[string]simGrant{},
-		reserved: map[string]bool{},
-		consumed: map[string]bool{},
-		rejected: map[string]bool{},
+		grants:     map[string]simGrant{},
+		reserved:   map[string]simProposal{},
+		consumed:   map[string]bool{},
+		rejected:   map[string]bool{},
+		taskWrites: map[string]int{},
 	}
 }
 
@@ -165,10 +181,17 @@ func evalStep(p *Policy, st *simState, f Fact) (effect, reason string, matches [
 		if *f.BodyBytes > p.MaxBodyBytes() {
 			return Deny, "body_limit_exceeded", matches, false
 		}
-		if st.consumed[sk] || st.reserved[sk] {
+		if _, exists := st.reserved[sk]; exists || st.consumed[sk] {
 			return Deny, "slot_already_reserved", matches, false
 		}
-		st.reserved[sk] = true
+		st.reserved[sk] = simProposal{
+			task:       f.Task,
+			target:     *f.Target,
+			visibility: *f.Visibility,
+			bodyBytes:  *f.BodyBytes,
+			toolRev:    *f.ToolRevision,
+			epoch:      *f.PolicyEpoch,
+		}
 		return effect, reason, matches, false
 
 	case "approve":
@@ -178,18 +201,28 @@ func evalStep(p *Policy, st *simState, f Fact) (effect, reason string, matches [
 		if st.rejected[sk] || st.consumed[sk] {
 			return Deny, "already_decided_or_consumed", matches, false
 		}
-		if !st.reserved[sk] {
+		prop, ok := st.reserved[sk]
+		if !ok {
 			return Deny, "missing_reservation", matches, false
 		}
-		toolRev := ""
-		if f.ToolRevision != nil {
-			toolRev = *f.ToolRevision
+		if prop.task != f.Task || prop.target != *f.Target || prop.visibility != *f.Visibility || prop.epoch != *f.PolicyEpoch {
+			return Deny, "approved_payload_mismatch", matches, false
+		}
+		if f.BodyBytes != nil && *f.BodyBytes != prop.bodyBytes {
+			return Deny, "approved_payload_mismatch", matches, false
+		}
+		if f.ToolRevision != nil && *f.ToolRevision != prop.toolRev {
+			return Deny, "tool_revision_changed", matches, false
 		}
 		st.grants[sk] = simGrant{
-			epoch:     *f.PolicyEpoch,
-			toolRev:   toolRev,
-			expiresAt: f.AtUnix + int64(p.limits.Seconds),
-			active:    true,
+			task:       prop.task,
+			target:     prop.target,
+			visibility: prop.visibility,
+			bodyBytes:  prop.bodyBytes,
+			epoch:      prop.epoch,
+			toolRev:    prop.toolRev,
+			expiresAt:  f.AtUnix + int64(p.limits.Seconds),
+			active:     true,
 		}
 		return Allow, "approved_grant_recorded", matches, false
 
@@ -225,12 +258,20 @@ func evalStep(p *Policy, st *simState, f Fact) (effect, reason string, matches [
 		if g.toolRev != "" && g.toolRev != *f.ToolRevision {
 			return Deny, "tool_revision_changed", matches, false
 		}
+		if g.task != f.Task || g.target != *f.Target || g.visibility != *f.Visibility || g.bodyBytes != *f.BodyBytes {
+			return Deny, "approved_payload_mismatch", matches, false
+		}
 		if f.AtUnix >= g.expiresAt {
 			delete(st.grants, sk)
 			return Deny, "grant_expired", matches, false
 		}
+		if st.taskWrites[f.Task] >= p.limits.Writes {
+			delete(st.grants, sk)
+			return Deny, "task_quota_exceeded", matches, false
+		}
 		st.consumed[sk] = true
 		delete(st.grants, sk)
+		st.taskWrites[f.Task]++
 		st.writes++
 		return Allow, "simulated_write_committed", matches, true
 
@@ -247,7 +288,8 @@ func DecodeFacts(r io.Reader) (FactsDoc, error) {
 }
 
 // Replay compares baseline and candidate policies over identical ordered facts
-// with independent simulated state and zero external calls.
+// with independent simulated state, task-level quota enforcement, causal
+// dependency verification, immutable approval binding, and zero external calls.
 func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 	rep := ReplayReport{
 		Schema:             "ww.policy-replay.v1",
@@ -278,17 +320,42 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 	validKinds := map[string]bool{
 		"propose": true, "approve": true, "reject": true, "revoke": true, "execute": true, "read": true,
 	}
+	allIDs := map[string]bool{}
+	for _, f := range doc.Facts {
+		if f.ID != "" {
+			allIDs[f.ID] = true
+		}
+	}
 	seenIDs := map[string]bool{}
-	var prevSeq int64
+	var prevSeq, prevAt int64
 	for i, f := range doc.Facts {
 		if f.Seq <= 0 || (i > 0 && f.Seq <= prevSeq) {
 			rep.Valid = false
 			rep.InvalidReasons = append(rep.InvalidReasons, fmt.Sprintf("non_monotonic_seq:%d", f.Seq))
 		}
+		if i > 0 && f.AtUnix < prevAt {
+			rep.Valid = false
+			rep.InvalidReasons = append(rep.InvalidReasons, fmt.Sprintf("non_monotonic_timestamp:%s", f.ID))
+		}
 		prevSeq = f.Seq
+		prevAt = f.AtUnix
 		if f.ID == "" || seenIDs[f.ID] {
 			rep.Valid = false
 			rep.InvalidReasons = append(rep.InvalidReasons, "duplicate_or_empty_fact_id:"+f.ID)
+		}
+		for _, dep := range f.DependsOn {
+			switch {
+			case dep == f.ID:
+				rep.Valid = false
+				rep.InvalidReasons = append(rep.InvalidReasons, "invalid_dependency_self:"+f.ID)
+			case !seenIDs[dep]:
+				rep.Valid = false
+				if allIDs[dep] {
+					rep.InvalidReasons = append(rep.InvalidReasons, fmt.Sprintf("invalid_dependency_future_or_cycle:%s->%s", f.ID, dep))
+				} else {
+					rep.InvalidReasons = append(rep.InvalidReasons, fmt.Sprintf("invalid_dependency_missing:%s->%s", f.ID, dep))
+				}
+			}
 		}
 		seenIDs[f.ID] = true
 		if f.Task == "" || f.Slot == "" {
@@ -306,21 +373,39 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 
 	bState := newSimState()
 	cState := newSimState()
+	notEvalIDs := map[string]bool{}
 	divergedIDs := map[string]bool{}
 	divergedSlots := map[string]bool{}
 	stoppedBranches := map[string]bool{}
+	candConditionalWrites := 0
 
 	for _, f := range doc.Facts {
 		step := StepOutcome{
 			Seq: f.Seq, FactID: f.ID, Task: f.Task, Slot: f.Slot, Kind: f.Kind,
 		}
 		sk := slotKey(f.Task, f.Slot)
+		depMissing := false
+		for _, dep := range f.DependsOn {
+			if notEvalIDs[dep] {
+				depMissing = true
+			}
+		}
 		miss := missingFields(f)
-		if len(miss) > 0 {
+		if len(miss) > 0 || depMissing {
+			notEvalIDs[f.ID] = true
+			reason := "dependent_missing_fact"
+			if len(miss) > 0 {
+				reason = "missing_" + strings.Join(miss, ",")
+			}
 			step.BaselineStatus = "NOT_EVALUABLE"
-			step.BaselineReason = "missing_" + strings.Join(miss, ",")
-			step.CandidateStatus = "NOT_EVALUABLE"
-			step.CandidateReason = step.BaselineReason
+			step.BaselineReason = reason
+			step.CandidateStatus = "STOPPED"
+			if len(miss) > 0 {
+				step.CandidateStatus = "NOT_EVALUABLE"
+			} else {
+				rep.StoppedFacts++
+			}
+			step.CandidateReason = reason
 			rep.NotEvaluableFacts++
 			rep.Steps = append(rep.Steps, step)
 			continue
@@ -339,13 +424,11 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 			rep.InvalidReasons = append(rep.InvalidReasons, fmt.Sprintf("baseline_contradiction:%s:observed=%s,expected=%s", f.ID, *f.ObservedEffect, bEff))
 		}
 
-		// Compute static candidate evaluation for informational visibility even after divergence.
 		staticDec := candidate.Evaluate(*f.PolicyEpoch, Input{
 			Action: *f.Action, Role: *f.Role, Target: *f.Target, Visibility: *f.Visibility,
 		})
 		step.StaticCandEffect = staticDec.Effect
 
-		// Determine if this fact depends on a previously diverged fact or stopped branch.
 		depDiverged := divergedSlots[sk]
 		depStopped := stoppedBranches[sk]
 		for _, dep := range f.DependsOn {
@@ -367,7 +450,7 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 			continue
 		}
 
-		cEff, cReason, cMatches, _ := evalStep(candidate, cState, f)
+		cEff, cReason, cMatches, cWrote := evalStep(candidate, cState, f)
 		step.CandidateEffect = cEff
 		step.CandidateReason = cReason
 		step.CandidateMatches = slices.Clone(cMatches)
@@ -376,6 +459,9 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 			step.CandidateStatus = "CONDITIONAL"
 			rep.ConditionalFacts++
 			divergedIDs[f.ID] = true
+			if cWrote {
+				candConditionalWrites++
+			}
 			if cReason == "missing_approval_grant" || cReason == "missing_reservation" {
 				step.CandidateStatus = "STOPPED"
 				stoppedBranches[f.ID] = true
@@ -406,7 +492,8 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 	}
 
 	rep.BaselineWrites = bState.writes
-	rep.CandidateWrites = cState.writes
+	rep.CandidateWrites = cState.writes - candConditionalWrites
+	rep.CandidateConditionalWrites = candConditionalWrites
 	return rep
 }
 
@@ -417,7 +504,8 @@ func FormatComparison(rep ReplayReport) string {
 		rep.Mode, rep.Valid, rep.BaselineConsistent, rep.ExternalCalls)
 	fmt.Fprintf(&b, "Facts: total=%d scorable=%d notEvaluable=%d conditional=%d stopped=%d divergences=%d\n",
 		rep.TotalFacts, rep.ScorableFacts, rep.NotEvaluableFacts, rep.ConditionalFacts, rep.StoppedFacts, rep.DivergenceCount)
-	fmt.Fprintf(&b, "Simulated writes: baseline=%d candidate=%d\n", rep.BaselineWrites, rep.CandidateWrites)
+	fmt.Fprintf(&b, "Simulated writes: baseline=%d candidate_scored=%d candidate_conditional=%d\n",
+		rep.BaselineWrites, rep.CandidateWrites, rep.CandidateConditionalWrites)
 	if rep.FirstDivergence != nil {
 		d := rep.FirstDivergence
 		fmt.Fprintf(&b, "First divergence: seq=%d id=%s (%s/%s) %s\n", d.Seq, d.FactID, d.Task, d.Slot, d.StateDiff)
