@@ -198,10 +198,11 @@ See the [validation record](../../validation.md). The next planned items are WW-
   - P0 · 5 h · Requires WW-10, WW-18
   - _Requirements: 9.2_
 
-- [ ] 24. WW-24 · Enforce the optional model budget
+- [x] 24. WW-24 · Enforce the optional model budget
   - Implement price snapshots, usage recording, call quotas, pre-reservation and a scripted provider with missing usage.
   - Acceptance — Exhaustion blocks a new request. Timeouts do not refund an ambiguous reservation.
   - Test — Simulate concurrent reservations, delayed usage, missing price, excessive output and a provider error.
+  - Evidence — `internal/budget` (`make budget-test`, 4/4 `-race`, `1.178s`) enforces fail-closed default zero spend (even when env API keys are set), versioned synthetic `PriceSnapshot` rates with integer micro-dollar ceiling rounding and overflow checks, unique `logicalId` + `ParamDigest` binding, atomic `temp+fsync+rename` persistence across `reserved`/`issued`/`settled`/`unsettled`/`canceled_unsent`, strictly `1/16` race winner for the last budget slot, zero auto-refund after `issued` across restarts, idempotent duplicate vs conflict reconciliation, and unclipped actual overage recording with automatic ledger freeze.
   - P1 · 3 h · Requires WW-19
   - _Requirements: 10.1, 10.2_
 
