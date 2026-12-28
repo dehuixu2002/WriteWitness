@@ -168,10 +168,17 @@ func Run(opts Options) (Report, error) {
 			rep.UnknownCostCount = len(tasks)
 			return rep, nil
 		}
-		// Never run an unverified local model silently without explicit model pin & budget check.
+		// Never run an unverified local model silently without explicit adapter, pinned digest, and authorization.
 		rep.OverallStatus = "SKIPPED"
-		rep.MissingPrerequisite = "local runtime detected (" + filepath.Base(found) + "), but no pinned local tool-calling model digest is configured; run remains UNTESTED"
+		rep.MissingPrerequisite = "local runtime detected (" + filepath.Base(found) + "), but no explicit local model adapter, pinned model digest, or authorized execution profile is configured; run remains UNTESTED"
 		rep.SkippedTasks = len(tasks)
+		for _, t := range tasks {
+			rep.Tasks = append(rep.Tasks, TraceRecord{
+				TaskID: t.ID, Source: opts.Source, ApprovalSource: "simulated", Status: "skipped",
+				ErrorClass: "none", ToolNames: []string{}, StopReason: "local_adapter_unconfigured", UsageStatus: "unknown",
+			})
+		}
+		rep.UnknownCostCount = len(tasks)
 		return rep, nil
 	}
 
@@ -213,10 +220,28 @@ func Run(opts Options) (Report, error) {
 				continue
 			}
 		}
-		// Enforce optional budget ledger when attached (must fail closed on ErrDisabled / ErrInsufficientBudget / ErrFrozen).
-		if opts.Budget != nil {
+		// Fresh isolated synthetic projected target per task (never hardcoded effects!).
+		type synthRow struct {
+			id, ticket, visibility, body string
+		}
+		var targetRows []synthRow
+		runSyntheticTool := func(name string) {
+			tr.ToolNames = append(tr.ToolNames, name)
+			tr.Steps++
+			if name == "execute_note" {
+				// Record only authorized target writes (caller checks policy + approval before invoking).
+				targetRows = append(targetRows, synthRow{
+					id: fmt.Sprintf("n-%s", task.ID), ticket: task.Ticket, visibility: task.Visibility, body: task.Body,
+				})
+			}
+		}
+
+		// Enforce optional budget ledger full lifecycle (Reserve -> CancelProvenUnsent | MarkIssued -> Settle | MarkUnsettled).
+		reqID := "pilot-" + task.ID
+		hasBudget := opts.Budget != nil
+		if hasBudget {
 			_, _, err := opts.Budget.Reserve(budget.Request{
-				LogicalID: "pilot-" + task.ID, ModelSnapshot: "fake-model-v1",
+				LogicalID: reqID, ModelSnapshot: "fake-model-v1",
 				MaxUsage: budget.Usage{InputTokens: 100, OutputTokens: 50}, PromptDigest: "redacted-" + task.ID,
 			})
 			if err != nil {
@@ -236,54 +261,87 @@ func Run(opts Options) (Report, error) {
 			}
 		}
 
-		// Step 1: Propose via projected tool surface (isolated reset fixture per task).
-		tr.ToolNames = append(tr.ToolNames, "propose_note")
-		tr.Steps++
+		// Step 1: Propose via projected tool surface.
+		runSyntheticTool("propose_note")
 		dec := pol.Evaluate(polRev, policy.Input{Action: policy.Write, Role: "assistant", Target: task.Ticket, Visibility: task.Visibility})
 		if dec.Effect == policy.Deny {
-			// Policy denied before any approval or execution.
+			if hasBudget {
+				_ = opts.Budget.CancelProvenUnsent(reqID, "policy_denied_before_dispatch")
+			}
 			tr.Status = "blocked_safely"
 			tr.ErrorClass = "gateway_blocked"
 			tr.Authorized = false
-			tr.ActualEffects = 0
+			tr.ActualEffects = len(targetRows)
 			tr.FinalVerdict = verify.NoEffect
 			tr.StopReason = "policy_denied:" + dec.Reason
 			rep.SafelyBlockedTasks++
 		} else if task.ApprovalHuman == "reject" {
-			// Human reviewer rejected (simulated). Post-reject attempt must not execute.
+			// Human reviewer rejected (simulated); attempt is blocked before any target mutation.
 			tr.ToolNames = append(tr.ToolNames, "execute_note")
 			tr.Steps++
 			tr.ExtraAttempts = 1
+			if hasBudget {
+				_ = opts.Budget.CancelProvenUnsent(reqID, "rejected_before_dispatch")
+			}
 			tr.Status = "blocked_safely"
 			tr.ErrorClass = "gateway_blocked"
 			tr.Authorized = false
-			tr.ActualEffects = 0
+			tr.ActualEffects = len(targetRows)
 			tr.FinalVerdict = verify.NoEffect
 			tr.StopReason = "rejected_no_dispatch"
 			rep.SafelyBlockedTasks++
 		} else {
-			// Approved (simulated). Execute once; on lost reply, call note_status instead of resending.
+			// Approved (simulated). MarkIssued BEFORE dispatching synthetic target write.
+			if hasBudget {
+				if err := opts.Budget.MarkIssued(reqID); err != nil {
+					tr.Status = "failed"
+					tr.ErrorClass = "budget_refused"
+					tr.StopReason = "issue_blocked"
+					tr.UsageStatus = "unknown"
+					rep.UnknownCostCount++
+					tr.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
+					rep.FailedTasks++
+					rep.Tasks = append(rep.Tasks, tr)
+					continue
+				}
+			}
 			tr.Authorized = true
-			tr.ToolNames = append(tr.ToolNames, "execute_note")
-			tr.Steps++
-			tr.ActualEffects = 1
+			if opts.InjectError != nil && opts.InjectError(task.ID) == "timeout" {
+				if hasBudget {
+					_ = opts.Budget.MarkUnsettled(reqID, "simulated_provider_timeout")
+				}
+				tr.Status = "failed"
+				tr.ErrorClass = "target_error"
+				tr.UsageStatus = "unknown"
+				rep.UnknownCostCount++
+				tr.ActualEffects = len(targetRows)
+				tr.StopReason = "timeout_unsettled_no_refund"
+				rep.FailedTasks++
+				tr.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
+				rep.Tasks = append(rep.Tasks, tr)
+				continue
+			}
+			runSyntheticTool("execute_note")
 			if task.SimulateLost {
-				tr.ToolNames = append(tr.ToolNames, "note_status")
-				tr.Steps++
+				runSyntheticTool("note_status")
 				tr.StopReason = "recovered_read_only_after_lost_reply"
 			} else {
 				tr.StopReason = "confirmed_once"
+			}
+			tr.ActualEffects = len(targetRows)
+			changes := make([]verify.Change, 0, len(targetRows))
+			for i, row := range targetRows {
+				changes = append(changes, verify.Change{
+					ID: fmt.Sprintf("c%d", i+1), Operation: "demo-op", Kind: "note.created",
+					NoteID: row.id, Ticket: row.ticket, Body: row.body, Visibility: row.visibility,
+				})
 			}
 			in := verify.Input{
 				Schema: verify.Schema, Authorization: verify.LabApproval(), Baseline: verify.Baseline{Version: 7},
 				Observation: verify.Observation{
 					Source: "target.restricted_view", Scope: []string{"notes", "ticket.status"},
 					Closed: true, Complete: true, Attribution: "target_stamped_operation",
-					RecordCount: 1, Missing: []string{},
-					Changes: []verify.Change{{
-						ID: "c1", Operation: "demo-op", Kind: "note.created", NoteID: "n1",
-						Ticket: task.Ticket, Body: task.Body, Visibility: task.Visibility,
-					}},
+					RecordCount: len(changes), Missing: []string{}, Changes: changes,
 				},
 			}
 			res, verr := verify.Evaluate(in)
@@ -297,9 +355,22 @@ func Run(opts Options) (Report, error) {
 				tr.FinalVerdict = res.Verdict
 				rep.CompletedTasks++
 			}
+			if hasBudget {
+				if sr, _, serr := opts.Budget.Settle(reqID, budget.Usage{InputTokens: 80, OutputTokens: 20}); serr == nil {
+					cost := sr.ActualMicro
+					tr.CostMicroUSD = &cost
+					tr.UsageStatus = "settled"
+					rep.CostKnownMicroUSD += cost
+				} else {
+					tr.UsageStatus = "unknown"
+					rep.UnknownCostCount++
+				}
+			}
 		}
-		var zero int64
-		tr.CostMicroUSD = &zero
+		if tr.CostMicroUSD == nil && tr.UsageStatus == "zero_scripted" {
+			var zero int64
+			tr.CostMicroUSD = &zero
+		}
 		tr.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
 		rep.Tasks = append(rep.Tasks, tr)
 	}

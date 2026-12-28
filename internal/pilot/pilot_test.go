@@ -75,4 +75,37 @@ func TestPilotLocalSkipPaidRefusalBudgetAndFaultClasses(t *testing.T) {
 	if err != nil || rErr.OverallStatus != "fail" || rErr.Tasks[0].ErrorClass != "model_wrong_tool" || rErr.Tasks[1].ErrorClass != "aborted" {
 		t.Fatalf("unexpected injected fault classes: %+v err=%v", rErr.Tasks[:2], err)
 	}
+
+	// Enabled synthetic budget lifecycle: Reserve -> CancelProvenUnsent (3 blocked) / MarkIssued -> Settle (1 completed) / MarkUnsettled (1 timeout).
+	lEnabled, err := budget.Open(budget.Config{
+		Enabled: true, BudgetMicro: 5000, MaxCalls: 5, StatePath: filepath.Join(t.TempDir(), "pilot-budget.json"),
+		Price: budget.PriceSnapshot{
+			Version: "synth-v1", Provider: "fake", ModelSnapshot: "fake-model-v1", Currency: "USD",
+			Unit: "per_1k_tokens", Source: "synthetic", InputMicroPer1k: 1000, OutputMicroPer1k: 2000,
+			ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour),
+		},
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rLife, err := pilot.Run(pilot.Options{
+		Source: pilot.SourceScripted,
+		Budget: lEnabled,
+		InjectError: func(id string) string {
+			if id == "lost_reply_status_check" {
+				return "timeout"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := lEnabled.Snapshot()
+	// 1 settled (80*1 + 20*2 = 120µUSD) + 1 unsettled timeout (100*1 + 50*2 = 200µUSD locked) + 3 canceled_unsent (0).
+	if rLife.CompletedTasks != 1 || rLife.SafelyBlockedTasks != 3 || rLife.FailedTasks != 1 ||
+		snap.SettledMicro != 120 || snap.OutstandingMicro != 200 || snap.ActiveCalls != 2 || rLife.UnknownCostCount != 1 {
+		t.Fatalf("unexpected budget lifecycle state: rep=%+v snap=%+v", rLife, snap)
+	}
 }

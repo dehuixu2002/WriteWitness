@@ -212,7 +212,7 @@ See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-s
   - Run one provider pilot or local compatible model on resettable fixtures using the same tools and a fixed operator script.
   - Acceptance — Report the exact delivered subset, real costs and any incompatibility. No-key builds skip the live tier cleanly.
   - Test — Use a five-task pilot before scaling. Treat the larger grid as optional. Verify total billed tokens, failure recording, trace minimization and abort behavior.
-  - Status — Partial skeleton delivered (`internal/pilot`, `cmd/ww/pilot.go`, `make pilot-check` / `make pilot-local`): 5-task scripted baseline (`2` completed, `3` safely blocked, `external_calls=0`), budget refusal, error class separation, and trace minimization pass under `-race` (2/2). Real model pilot remains `SKIPPED / UNTESTED` because no local compatible runtime (`ollama`, `lms`, `mlx_lm`) is installed and paid calls are unauthorized.
+  - Status — Partial skeleton delivered (`internal/pilot`, `cmd/ww/pilot.go`, `make pilot-check` / `make pilot-local`): 5-task scripted baseline runs through a fresh in-memory synthetic target store per task (`2` completed, `3` safely blocked, `external_calls=0`), exercises the full `budget.Ledger` lifecycle (`Reserve`, `CancelProvenUnsent`, `MarkIssued`, `Settle`, and timeout `MarkUnsettled`), verifies error-class separation and trace minimization (2/2 `-race`). Real model pilot remains `SKIPPED / UNTESTED`: no local model runtime (`ollama`, `lms`, `mlx_lm`) is installed, no explicit local model adapter/pinned digest is configured, and paid calls are unauthorized.
   - P1 · 5 h · Requires WW-22, WW-24
   - _Requirements: 9.2, 10.2, 10.3_
 
