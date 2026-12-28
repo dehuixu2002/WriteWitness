@@ -82,21 +82,24 @@ type demoCaseRecord struct {
 }
 
 type demoLiveRecord struct {
-	Run         string `json:"run"`
-	Operation   string `json:"operation"`
-	Stream      string `json:"stream"`
-	Head        int64  `json:"head"`
-	Version     int    `json:"version"`
-	State       string `json:"state"`
-	Verdict     string `json:"verdict,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	Reply       string `json:"reply"`
-	Claimed     bool   `json:"claimed"`
-	Calls       int    `json:"calls"`
-	Effects     int    `json:"effects"`
-	TargetRun   string `json:"targetRun,omitempty"`
-	ExportURL   string `json:"exportUrl"`
-	ResumedNote string `json:"resumedNote,omitempty"`
+	Run            string `json:"run"`
+	Operation      string `json:"operation"`
+	Stream         string `json:"stream"`
+	Head           int64  `json:"head"`
+	Version        int    `json:"version"`
+	State          string `json:"state"`
+	Verdict        string `json:"verdict,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	Reply          string `json:"reply"`
+	Claimed        bool   `json:"claimed"`
+	Calls          int    `json:"calls"`
+	CallsSource    string `json:"callsSource"`
+	Effects        int    `json:"effects"`
+	EffectsDisplay string `json:"effectsDisplay"`
+	CallsDisplay   string `json:"callsDisplay"`
+	TargetRun      string `json:"targetRun,omitempty"`
+	ExportURL      string `json:"exportUrl"`
+	ResumedNote    string `json:"resumedNote,omitempty"`
 }
 
 type demoSeedManifest struct {
@@ -215,6 +218,9 @@ func demoHealth() error {
 }
 
 func serveDemoFixture(ctx context.Context, mode string) error {
+	if os.Getenv("WW_DEMO_CHILD") != "1" {
+		return errors.New("internal role")
+	}
 	pipe := os.NewFile(3, "demo-fixture-pipe")
 	if pipe == nil {
 		return errors.New("missing fixture launch descriptor")
@@ -274,6 +280,19 @@ func (t *demoTarget) Version(_ context.Context, ticket string) (int64, error) {
 	return t.window.Version(), nil
 }
 
+// buildDemoFixtureCmd constructs the _demo_fixture subprocess command with an
+// explicit minimal environment (aligned with internal/lab/transport.go) so
+// unrelated supervisor credentials and role passwords are never inherited.
+// Note: same-container subprocess isolation reduces accidental exposure but is
+// not a full OS/VM sandbox.
+func buildDemoFixtureCmd(ctx context.Context, exe, mode string, pipe *os.File) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, exe, "_demo_fixture", mode)
+	cmd.Env = []string{"WW_DEMO_CHILD=1", "GORACE=atexit_sleep_ms=0"}
+	cmd.ExtraFiles = []*os.File{pipe}
+	cmd.Stderr = io.Discard
+	return cmd
+}
+
 func (t *demoTarget) Send(ctx context.Context, op string, version int64, n proposal.Note) error {
 	if op != t.handle || version != t.window.Version() || n != t.expected {
 		return errors.New("write contract mismatch")
@@ -304,9 +323,7 @@ func (t *demoTarget) Send(ctx context.Context, op string, version int64, n propo
 		return err
 	}
 	w.Close()
-	cmd := exec.CommandContext(ctx, exe, "_demo_fixture", t.mode)
-	cmd.ExtraFiles = []*os.File{r}
-	cmd.Stderr = io.Discard
+	cmd := buildDemoFixtureCmd(ctx, exe, t.mode, r)
 	client := mcp.NewClient(&mcp.Implementation{Name: "ww-demo-gateway", Version: "0.1.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd, MaxLineLength: strictjson.MaxBytes}, nil)
 	if err != nil {
@@ -539,25 +556,109 @@ func (rt *demoRuntime) seedCase(ctx context.Context, revSeed *pgx.Conn, spec dem
 	}, nil
 }
 
+func classifyDemoInitState(liveExists bool, caseExists map[string]bool) (mode string, present, missing []string) {
+	if liveExists {
+		present = append(present, demoLiveRun)
+	} else {
+		missing = append(missing, demoLiveRun)
+	}
+	for _, spec := range demoCases {
+		if caseExists[spec.Run] {
+			present = append(present, spec.Run)
+		} else {
+			missing = append(missing, spec.Run)
+		}
+	}
+	switch {
+	case len(present) == 0:
+		return "fresh", present, missing
+	case len(missing) == 0:
+		return "resumed", present, missing
+	default:
+		return "partial", present, missing
+	}
+}
+
+func resolveLiveCounts(claimed, resumed, hasManifest bool, manifestOp, dbOp string, manifestCalls int, dbEffects int, targetRun string) (calls int, callsSource, callsDisplay string, effects int, effectsDisplay string, note string) {
+	manifestMatches := hasManifest && manifestOp != "" && manifestOp == dbOp
+	effects = dbEffects
+	if claimed && targetRun == "" {
+		effects = -1
+	}
+	if effects < 0 {
+		effectsDisplay = "unknown"
+	} else {
+		effectsDisplay = fmt.Sprintf("%d", effects)
+	}
+
+	switch {
+	case !claimed:
+		calls = 0
+		callsSource = "db_unclaimed"
+		callsDisplay = "0"
+	case manifestMatches && !resumed:
+		calls = manifestCalls
+		callsSource = "in_process"
+		callsDisplay = fmt.Sprintf("%d", calls)
+	case manifestMatches && resumed && manifestCalls > 0:
+		calls = manifestCalls
+		callsSource = "manifest_cached"
+		callsDisplay = fmt.Sprintf("%d (cached)", calls)
+	default:
+		calls = -1
+		callsSource = "unknown"
+		callsDisplay = "unknown"
+	}
+
+	if resumed {
+		if claimed && callsSource == "unknown" {
+			note = "Database state authoritative (claimed). Prior in-process call count is unknown; no new effects observed after restart."
+		} else if claimed {
+			note = "Database state authoritative; cached calls come from prior manifest, not an independent post-restart RPC counter. No new effects observed after restart."
+		} else {
+			note = "Resumed existing demo volume without reseeding or resending."
+		}
+	}
+	return
+}
+
 func (rt *demoRuntime) initOrResume(ctx context.Context, revAPass string) error {
-	prior, _ := loadManifest(rt.stateDir)
+	prior, hasManifest := loadManifest(rt.stateDir)
 	_, liveExists, err := demoExistsRun(ctx, rt.gw, demoLiveRun)
 	if err != nil {
 		return err
 	}
-	if liveExists {
+	caseHandles := make(map[string]string, len(demoCases))
+	caseExists := make(map[string]bool, len(demoCases))
+	for _, spec := range demoCases {
+		h, ok, err := demoExistsRun(ctx, rt.gw, spec.Run)
+		if err != nil {
+			return err
+		}
+		caseExists[spec.Run] = ok
+		if ok {
+			caseHandles[spec.Run] = h
+		}
+	}
+	mode, present, missing := classifyDemoInitState(liveExists, caseExists)
+	if mode == "partial" {
+		project := demoEnv("WW_DEMO_PROJECT", "ww-demo-lab")
+		return fmt.Errorf("partial demo initialization detected (present=%v, missing=%v); refusing to reseed or silently reset. Recover explicitly with: WW_DEMO_PROJECT=%s make demo-lab-reset", present, missing, project)
+	}
+	if mode == "resumed" {
 		rt.mode = "resumed"
-		rt.manifest = prior
+		if hasManifest && prior.LiveRun == demoLiveRun {
+			rt.manifest = prior
+		} else {
+			rt.manifest = demoSeedManifest{}
+		}
 		priorByName := map[string]demoCaseRecord{}
-		for _, c := range prior.Cases {
+		for _, c := range rt.manifest.Cases {
 			priorByName[c.Name] = c
 		}
 		var cases []demoCaseRecord
 		for _, spec := range demoCases {
-			handle, ok, err := demoExistsRun(ctx, rt.gw, spec.Run)
-			if err != nil || !ok {
-				return fmt.Errorf("retained demo volume missing expected run %s", spec.Run)
-			}
+			handle := caseHandles[spec.Run]
 			h, ops, err := rt.exportHistory(ctx, spec.Run, spec.Name+".json")
 			if err != nil || len(ops) != 1 {
 				return fmt.Errorf("retained demo volume replay failed for %s", spec.Run)
@@ -631,28 +732,33 @@ func (rt *demoRuntime) refreshLiveReadOnly(ctx context.Context, resumed bool) er
 	}
 	op := ops[0]
 	claimed := op.Claimed
-	targetRun := rt.manifest.LiveTarget
-	effects := rt.graderEffects(ctx, targetRun, op.Operation)
-	if claimed && targetRun == "" {
-		effects = -1
+	hasManifest := rt.manifest.Schema == "ww.demo-manifest.v1" && rt.manifest.LiveOp == op.Operation
+	targetRun := ""
+	if hasManifest {
+		targetRun = rt.manifest.LiveTarget
+	}
+	dbEffects := rt.graderEffects(ctx, targetRun, op.Operation)
+	calls, callsSource, callsDisplay, effects, effectsDisplay, note := resolveLiveCounts(
+		claimed, resumed, hasManifest, rt.manifest.LiveOp, op.Operation, rt.manifest.LiveCalls, dbEffects, targetRun,
+	)
+	reply := "pending_human_approval"
+	if hasManifest && rt.manifest.LiveReply != "" {
+		reply = rt.manifest.LiveReply
+	} else if claimed {
+		reply = "claimed_state_from_db"
+	} else if op.State == "DENIED" || op.State == "EXPIRED" {
+		reply = strings.ToLower(op.State)
 	}
 	rec := demoLiveRecord{
 		Run: demoLiveRun, Operation: op.Operation, Stream: h.Stream, Head: h.Head,
-		Version: op.Version, State: op.State, Reply: rt.manifest.LiveReply,
-		Claimed: claimed, Calls: rt.manifest.LiveCalls, Effects: effects,
-		TargetRun: targetRun, ExportURL: "/demo/exports/live-approval.json",
-	}
-	if rec.Reply == "" {
-		rec.Reply = "pending_human_approval"
+		Version: op.Version, State: op.State, Reply: reply,
+		Claimed: claimed, Calls: calls, CallsSource: callsSource, CallsDisplay: callsDisplay,
+		Effects: effects, EffectsDisplay: effectsDisplay,
+		TargetRun: targetRun, ExportURL: "/demo/exports/live-approval.json", ResumedNote: note,
 	}
 	if op.State == "CONFIRMED" || op.State == "CONFLICT" || op.State == "UNKNOWN" || op.State == "NO_EFFECT" {
 		rec.Verdict = op.State
 		rec.Reason = op.Reason
-	}
-	if resumed && claimed && rt.manifest.LiveCalls == 0 && targetRun == "" {
-		rec.ResumedNote = "Claim already persisted; no redispatch attempted."
-	} else if resumed {
-		rec.ResumedNote = "Resumed existing demo volume without reseeding or resending."
 	}
 	rt.live = rec
 	return nil
@@ -825,8 +931,8 @@ var demoOverviewTmpl = template.Must(template.New("demo").Parse(`<!doctype html>
 
   <div class="grid">
     <div class="card">
-      <a href="/operator.html">Operator Console</a>
-      <p class="muted">Enroll locally with <code>enroll-a.token</code> (or <code>enroll-b.token</code>), enter run <code>{{.Live.Run}}</code>, inspect <code>T-42</code> / <code>internal</code> / <code>Reviewed</code>, and approve once.</p>
+      <a href="/operator.html#run={{.Live.Run}}">Operator Console</a>
+      <p class="muted">Opens with run <code>{{.Live.Run}}</code> prefilled. Enroll locally with <code>enroll-a.token</code> (use a separate incognito/browser context for <code>enroll-b.token</code>, not a second normal tab).</p>
     </div>
     <div class="card">
       <a href="/timeline.html">Offline Evidence Timeline</a>
@@ -847,7 +953,7 @@ var demoOverviewTmpl = template.Must(template.New("demo").Parse(`<!doctype html>
         <td><strong>{{.Live.State}}</strong>{{if .Live.Claimed}} (claimed){{end}}</td>
         <td>v{{.Live.Version}}</td>
         <td>{{if .Live.Verdict}}{{.Live.Verdict}} / <code>{{.Live.Reason}}</code>{{else}}awaiting decision{{end}}</td>
-        <td>{{.Live.Calls}} / {{.Live.Effects}}</td>
+        <td>{{.Live.CallsDisplay}} / {{.Live.EffectsDisplay}}</td>
         <td><a href="{{.Live.ExportURL}}">live-approval.json</a></td>
       </tr>
     </tbody>

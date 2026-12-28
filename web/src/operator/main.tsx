@@ -54,7 +54,21 @@ function Badge({ state, label }: { state: string; label?: string }) {
   return <span className={"badge state-" + state}>{label ?? state}</span>
 }
 
+function initialRunFromHash(): string {
+  try {
+    const raw = window.location.hash.replace(/^#/, "")
+    if (!raw) return "ww13-demo"
+    const params = new URLSearchParams(raw)
+    const run = params.get("run")
+    if (run && RUN_ID_PATTERN.test(run)) return run
+  } catch {
+    // Ignore malformed hash fragments and fall back to default run ID.
+  }
+  return "ww13-demo"
+}
+
 function OperatorApp() {
+  const initialRun = initialRunFromHash()
   // Bucket 1: Authoritative server state. Never apply optimistic approval updates.
   const [server, setServer] = useState<ServerState>({
     session: null,
@@ -70,8 +84,8 @@ function OperatorApp() {
   })
   // Bucket 3: Local UI navigation, filter and status feedback.
   const [tokenInput, setTokenInput] = useState("")
-  const [runInput, setRunInput] = useState("ww13-demo")
-  const [activeRun, setActiveRun] = useState("ww13-demo")
+  const [runInput, setRunInput] = useState(initialRun)
+  const [activeRun, setActiveRun] = useState(initialRun)
   const [filter, setFilter] = useState<QueueFilter>("all")
   const [selectedHandle, setSelectedHandle] = useState("")
   const [mobileView, setMobileView] = useState<"queue" | "detail">("queue")
@@ -91,7 +105,7 @@ function OperatorApp() {
   const streamState = useRef<StreamCursorState>(emptyStreamState())
   const syncOutOfDateRef = useRef(false)
   const activeStreamAbort = useRef<AbortController | null>(null)
-  const activeRunRef = useRef("ww13-demo")
+  const activeRunRef = useRef(initialRun)
   const selectedHandleRef = useRef("")
   const detailStatusRef = useRef<DetailStatus>("idle")
   const serverRef = useRef<ServerState>(server)

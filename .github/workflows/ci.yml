@@ -33,3 +33,59 @@ jobs:
           rm -f "$RUNNER_TEMP/ww-run2.log"
       - name: Compare both Compose walkthroughs and replay all 32 snapshots
         run: node scripts/verify-ci-runs.mjs "$RUNNER_TEMP/ww-ci-summary.txt"
+
+  demo-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Run WW-18 demo-lab smoke (fresh x2, retained restart, missing manifest, partial init)
+        env:
+          WW_DEMO_SMOKE_SUMMARY: ${{ runner.temp }}/ww-demo-smoke-summary.json
+        run: node scripts/demo-lab-smoke.mjs
+      - name: Run WW-18 automated dual-context Chromium E2E
+        env:
+          WW_CHROMIUM_SUMMARY: ${{ runner.temp }}/ww-demo-chromium-summary.json
+        run: node scripts/demo-chromium-e2e.mjs
+      - name: Publish sanitized demo summary and verify scoped cleanup
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## WW-18 Demo Smoke Summary (synthetic / automated)"
+            if [ -f "$RUNNER_TEMP/ww-demo-smoke-summary.json" ]; then
+              echo '```json'
+              cat "$RUNNER_TEMP/ww-demo-smoke-summary.json"
+              echo '```'
+            else
+              echo "smoke summary unavailable"
+            fi
+            if [ -f "$RUNNER_TEMP/ww-demo-chromium-summary.json" ]; then
+              echo '```json'
+              cat "$RUNNER_TEMP/ww-demo-chromium-summary.json"
+              echo '```'
+            else
+              echo "chromium summary unavailable"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Ensure no labeled demo containers or volumes leaked on failure/cancel.
+          for cid in $(docker ps -aq --filter "label=com.writewitness.demo=true"); do
+            docker rm -f "$cid" >/dev/null 2>&1 || true
+          done
+          for vid in $(docker volume ls -q --filter "label=com.writewitness.demo=true"); do
+            docker volume rm -f "$vid" >/dev/null 2>&1 || true
+          done
+          for nid in $(docker network ls -q --filter "label=com.writewitness.demo=true"); do
+            docker network rm "$nid" >/dev/null 2>&1 || true
+          done

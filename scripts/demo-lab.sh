@@ -250,9 +250,48 @@ build_artifacts() {
     npm_config_cache="$LOCAL/npm" npm --prefix web ci --ignore-scripts --no-audit --no-fund
     touch web/node_modules/.installed
   fi
-  if [ ! -f web/dist/index.html ] || [ ! -f web/dist-operator/operator.html ] || [ ! -f web/dist-timeline/timeline.html ]; then
+  go_fp_file="$DEMO_ROOT/go.fingerprint"
+  web_fp_file="$DEMO_ROOT/web.fingerprint"
+  arch=$(docker info --format '{{.Architecture}}' 2>/dev/null || uname -m)
+  case "$arch" in
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) echo "ERROR: Unsupported Docker host architecture: $arch" >&2; exit 1 ;;
+  esac
+
+  go_fp="$(
+    {
+      echo "arch=$arch"
+      echo "go=$("$GO" version 2>/dev/null || true)"
+      find go.mod go.sum cmd internal -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) | LC_ALL=C sort | xargs openssl dgst -sha256
+    } | openssl dgst -sha256 | awk '{print $NF}'
+  )"
+  web_fp="$(
+    {
+      find web/package.json web/package-lock.json web/tsconfig.json web/index.html web/operator.html web/timeline.html web/vite.config.ts web/vite.operator.config.ts web/vite.timeline.config.ts web/src -type f 2>/dev/null | LC_ALL=C sort | xargs openssl dgst -sha256
+    } | openssl dgst -sha256 | awk '{print $NF}'
+  )"
+
+  need_go=0
+  if [ ! -x bin/ww ] || [ ! -x "$BIN_FILE" ] || [ ! -f "$go_fp_file" ] || [ "$(cat "$go_fp_file" 2>/dev/null || true)" != "$go_fp" ]; then
+    need_go=1
+  fi
+  if [ "$need_go" -eq 1 ]; then
+    mkdir -p bin
+    "$GO" build -trimpath -o bin/ww ./cmd/ww
+    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" "$GO" build -trimpath -o "$BIN_FILE" ./cmd/ww
+    printf '%s\n' "$go_fp" > "$go_fp_file"
+    echo "build: rebuilt Go binaries (fingerprint=${go_fp%"${go_fp#????????????}"})"
+  else
+    echo "build: Go binaries up to date (fingerprint=${go_fp%"${go_fp#????????????}"})"
+  fi
+
+  need_web=0
+  if [ ! -f web/dist/index.html ] || [ ! -f web/dist-operator/operator.html ] || [ ! -f web/dist-timeline/timeline.html ] || [ ! -f "$web_fp_file" ] || [ "$(cat "$web_fp_file" 2>/dev/null || true)" != "$web_fp" ]; then
+    need_web=1
+  fi
+  if [ "$need_web" -eq 1 ]; then
     if [ ! -f web/src/report.json ]; then
-      "$GO" build -trimpath -o bin/ww ./cmd/ww
       tmp=$(mktemp web/src/report.XXXXXX)
       bin/ww demo > "$tmp"
       chmod 644 "$tmp"
@@ -261,18 +300,17 @@ build_artifacts() {
     npm_config_cache="$LOCAL/npm" npm --prefix web run build
     npm_config_cache="$LOCAL/npm" npm --prefix web run build:operator
     npm_config_cache="$LOCAL/npm" npm --prefix web run build:timeline
+    # Recompute web fingerprint if report.json was generated above so next run hits cache cleanly.
+    web_fp="$(
+      {
+        find web/package.json web/package-lock.json web/tsconfig.json web/index.html web/operator.html web/timeline.html web/vite.config.ts web/vite.operator.config.ts web/vite.timeline.config.ts web/src -type f 2>/dev/null | LC_ALL=C sort | xargs openssl dgst -sha256
+      } | openssl dgst -sha256 | awk '{print $NF}'
+    )"
+    printf '%s\n' "$web_fp" > "$web_fp_file"
+    echo "build: rebuilt web bundles (fingerprint=${web_fp%"${web_fp#????????????}"})"
+  else
+    echo "build: web bundles up to date (fingerprint=${web_fp%"${web_fp#????????????}"})"
   fi
-  if [ ! -x bin/ww ]; then
-    mkdir -p bin
-    "$GO" build -trimpath -o bin/ww ./cmd/ww
-  fi
-  arch=$(docker info --format '{{.Architecture}}' 2>/dev/null || uname -m)
-  case "$arch" in
-    x86_64|amd64) arch=amd64 ;;
-    aarch64|arm64) arch=arm64 ;;
-    *) echo "ERROR: Unsupported Docker host architecture: $arch" >&2; exit 1 ;;
-  esac
-  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" "$GO" build -trimpath -o "$BIN_FILE" ./cmd/ww
 }
 
 verify_owned_resources_before_reset() {
@@ -333,7 +371,7 @@ case "$ACTION" in
     echo ""
     echo "WriteWitness WW-18 demo ready (${elapsed}s setup, project=$PROJECT)"
     echo "  Overview:  http://127.0.0.1:$PORT/"
-    echo "  Operator:  http://127.0.0.1:$PORT/operator.html  (run: ww18-live-approval)"
+    echo "  Operator:  http://127.0.0.1:$PORT/operator.html#run=ww18-live-approval"
     echo "  Timeline:  http://127.0.0.1:$PORT/timeline.html  (offline bundle)"
     echo "  Report:    http://127.0.0.1:$PORT/report.html    (offline 9-case bundle)"
     echo "  Tokens:    $STATE_DIR/enroll-a.token  (review_a, mode 0600, never logged or in URLs)"
@@ -372,8 +410,24 @@ case "$ACTION" in
   status)
     compose ps
     ;;
+  inspect-ports)
+    # Read-only port-binding inspection using the exact project context (never prints secrets).
+    mkdir -p "$DEMO_ROOT" "$STATE_DIR"
+    if [ ! -f "$DEMO_ENV_FILE" ]; then
+      : > "$DEMO_ENV_FILE"
+    fi
+    for svc in postgres demo; do
+      cid=$(compose ps -q "$svc" 2>/dev/null || true)
+      if [ -n "$cid" ]; then
+        ports=$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$cid")
+        echo "$svc: $ports"
+      else
+        echo "$svc: not_running"
+      fi
+    done
+    ;;
   *)
-    echo "Usage: sh scripts/demo-lab.sh [up|stop|reset|status]" >&2
+    echo "Usage: sh scripts/demo-lab.sh [up|stop|reset|status|inspect-ports]" >&2
     exit 2
     ;;
 esac

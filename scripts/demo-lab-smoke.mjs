@@ -20,6 +20,24 @@ const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 const wwBin = path.join(root, "bin", "ww")
 const launcher = path.join(root, "scripts", "demo-lab.sh")
 const keepSecond = process.argv.includes("--keep-second")
+const summaryPath = process.env.WW_DEMO_SMOKE_SUMMARY || ""
+const summary = {
+  schema: "ww.demo-smoke.v1",
+  automated: true,
+  synthetic: true,
+  checks: {},
+  timingsMs: {},
+}
+
+function recordCheck(name, ok, extra = {}) {
+  summary.checks[name] = { ok, ...extra }
+}
+
+function flushSummary() {
+  if (!summaryPath) return
+  fs.mkdirSync(path.dirname(summaryPath), { recursive: true })
+  fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2) + "\n", { mode: 0o644 })
+}
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -107,12 +125,33 @@ async function main() {
   const projB = `ww-demo-sb-${suffix}`
   const projConflict = `ww-demo-cf-${suffix}`
   const projForeign = `ww-demo-fg-${suffix}`
+  const projPartial = `ww-demo-pt-${suffix}`
   const portA = await getFreePort()
   const portB = await getFreePort()
+  const portPartial = await getFreePort()
   const foreignVol = `${projForeign}_ww_demo_pg`
   let createdForeign = false
   let startedA = false
   let startedB = false
+  let startedPartial = false
+
+  const cleanupSync = () => {
+    if (startedA) runLauncher("reset", projA, portA, true)
+    if (startedB && !keepSecond) runLauncher("reset", projB, portB, true)
+    if (startedPartial) runLauncher("reset", projPartial, portPartial, true)
+    if (createdForeign) {
+      spawnSync("docker", ["volume", "rm", "-f", foreignVol], { stdio: "ignore" })
+      createdForeign = false
+    }
+    flushSummary()
+  }
+  const onSignal = (sig) => {
+    console.error(`Interrupted by ${sig}; cleaning up only self-created demo projects.`)
+    cleanupSync()
+    process.exit(130)
+  }
+  process.once("SIGINT", onSignal)
+  process.once("SIGTERM", onSignal)
 
   try {
     // 1. Port conflict check.
@@ -123,6 +162,7 @@ async function main() {
       const cf = runLauncher("up", projConflict, busyPort, true)
       assert.notEqual(cf.status, 0, "expected port conflict failure")
       assert.match(cf.stderr, /already in use/i)
+      recordCheck("portConflictRejected", true)
       console.log("PASS: port conflict rejected cleanly")
     } finally {
       await new Promise((resolve) => busySrv.close(resolve))
@@ -140,6 +180,7 @@ async function main() {
     assert.match(fg.stderr, /REFUSING RESET/)
     const volCheck = execFileSync("docker", ["volume", "inspect", foreignVol], { encoding: "utf8" })
     assert.ok(volCheck.includes(foreignVol))
+    recordCheck("foreignVolumeResetRefused", true)
     console.log("PASS: reset refused foreign volume lacking ownership label")
 
     // 3. Fresh launch #1.
@@ -149,21 +190,11 @@ async function main() {
     const coldMsA = Date.now() - t0
     const baseA = `http://127.0.0.1:${portA}`
 
-    // Verify postgres has NO published host ports at all (specifically no 5432 binding).
-    const pgId = execFileSync("docker", [
-      "compose", "--project-name", projA, "-f", path.join(root, "compose.demo.yaml"), "ps", "-q", "postgres",
-    ], {
-      cwd: root,
-      env: { ...process.env, WW_DEMO_PROJECT: projA, WW_DEMO_PORT: String(portA), WW_DB_PASSWORD: "x", WW_DEMO_ENV_FILE: "/dev/null", WW_DEMO_BIN: wwBin, WW_DEMO_STATE_DIR_HOST: root },
-      encoding: "utf8",
-    }).trim()
-    assert.ok(pgId, "expected running postgres container")
-    const pgPorts = JSON.parse(execFileSync("docker", [
-      "inspect", "--format", "{{json .NetworkSettings.Ports}}", pgId,
-    ], { encoding: "utf8" }))
-    for (const [k, bindings] of Object.entries(pgPorts || {})) {
-      assert.equal(bindings, null, `postgres must not publish host port for ${k}: ${JSON.stringify(bindings)}`)
-    }
+    // Verify postgres has NO published host ports at all using the launcher's inspect-ports helper.
+    const portsOut = runLauncher("inspect-ports", projA, portA).stdout
+    assert.match(portsOut, /^postgres: \{"5432\/tcp":null\}/m, `unexpected postgres port bindings: ${portsOut}`)
+    assert.match(portsOut, new RegExp(`^demo: \\{"18080/tcp":\\[\\{"HostIp":"127\\.0\\.0\\.1","HostPort":"${portA}"\\}\\]\\}`, "m"), `unexpected demo port bindings: ${portsOut}`)
+    recordCheck("zeroHostDbPort", true)
 
     const stateA = path.join(root, ".local", "demo-lab", projA, "state")
     const tokA1 = readToken0600(path.join(stateA, "enroll-a.token"))
@@ -280,9 +311,11 @@ async function main() {
       assert.equal(replayed.operations[0].state, wantState, `${name} verdict mismatch`)
       assert.equal(replayed.operations[0].reason, wantReason, `${name} reason mismatch`)
     }
+    recordCheck("freshLaunch1", true, { replayCount: 6, calls: 1, effects: 1, stale412: true, noTokenLeak: true })
+    summary.timingsMs.freshLaunch1Setup = coldMsA
     console.log(`PASS: fresh launch #1 (${coldMsA}ms) live approval, 412 race, 6/6 replay, no token leaks, no port 5432`)
 
-    // 4. Ordinary stop + retained-volume restart.
+    // 4a. Ordinary stop + retained-volume restart (with manifest present => cached qualifier).
     runLauncher("stop", projA, portA)
     const stoppedVol = execFileSync("docker", ["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${projA}`], { encoding: "utf8" }).trim()
     assert.ok(stoppedVol.length > 0, "ordinary stop must preserve volume")
@@ -301,6 +334,8 @@ async function main() {
     assert.equal(resumed.live.version, settled.live.version)
     assert.equal(resumed.live.state, "CONFIRMED")
     assert.equal(resumed.live.calls, 1)
+    assert.equal(resumed.live.callsSource, "manifest_cached")
+    assert.equal(resumed.live.callsDisplay, "1 (cached)")
     assert.equal(resumed.live.effects, 1)
     for (let i = 0; i < settled.cases.length; i++) {
       assert.equal(resumed.cases[i].operation, settled.cases[i].operation)
@@ -316,7 +351,26 @@ async function main() {
     assert.equal(snapR.items.length, 1)
     assert.equal(snapR.items[0].state, "CONFIRMED")
     assert.equal(snapR.items[0].version, settled.live.version)
+    summary.timingsMs.retainedRestartSetup = resumeMsA
+    recordCheck("retainedRestartWithManifest", true, { mode: "resumed", callsDisplay: resumed.live.callsDisplay })
     console.log(`PASS: retained-volume restart (${resumeMsA}ms) mode=resumed, zero duplicates/resends`)
+
+    // 4b. Restart with missing manifest => DB authoritative, calls/effects show unknown (never 0!).
+    runLauncher("stop", projA, portA)
+    fs.unlinkSync(path.join(stateA, "seed-manifest.json"))
+    runLauncher("up", projA, portA)
+    const noMan = JSON.parse((await fetchText(baseA, "/demo/status")).text)
+    assert.equal(noMan.mode, "resumed")
+    assert.equal(noMan.live.operation, settled.live.operation)
+    assert.equal(noMan.live.head, settled.live.head)
+    assert.equal(noMan.live.state, "CONFIRMED")
+    assert.equal(noMan.live.claimed, true)
+    assert.equal(noMan.live.calls, -1)
+    assert.equal(noMan.live.callsSource, "unknown")
+    assert.equal(noMan.live.callsDisplay, "unknown")
+    assert.equal(noMan.live.effectsDisplay, "unknown")
+    recordCheck("retainedRestartMissingManifestUnknownCalls", true)
+    console.log("PASS: retained-volume restart without manifest reports unknown calls/effects (no resend)")
 
     runLauncher("reset", projA, portA)
     startedA = false
@@ -340,7 +394,47 @@ async function main() {
       assert.equal(exp.res.status, 200)
       replayExport(exp.text, `projB/${c.name}`)
     }
+    summary.timingsMs.freshLaunch2Setup = coldMsB
+    recordCheck("freshLaunch2", true, { replayCount: 5, distinctUUIDs: true })
     console.log(`PASS: fresh launch #2 (${coldMsB}ms) distinct UUIDs, 5/5 case replay`)
+
+    // 6. Partial-init recovery barrier: case exists in DB without ww18-live-approval => fail closed cleanly.
+    const ptUp = runLauncher("up", projPartial, portPartial)
+    startedPartial = true
+    assert.equal(ptUp.status, 0)
+    // Remove only ww18-live-approval's parent row? Wait: simulate partial init directly by
+    // launching postgres only on a fresh project would duplicate init; instead remove ww18-live-approval
+    // row in this disposable temp project (with owner password read from its local secrets.env)
+    // to leave the 5 reference cases persisted without the live run, then restart and assert refusal.
+    const ptSecrets = fs.readFileSync(path.join(root, ".local", "demo-lab", projPartial, "secrets.env"), "utf8")
+    const ownerPw = (ptSecrets.match(/^WW_DB_PASSWORD=(.+)$/m) || [])[1]
+    assert.ok(ownerPw, "missing temp project owner password")
+    runLauncher("stop", projPartial, portPartial)
+    const ptEnv = {
+      ...process.env,
+      WW_DEMO_PROJECT: projPartial,
+      WW_DEMO_PORT: String(portPartial),
+      WW_DB_PASSWORD: ownerPw,
+      WW_DEMO_ENV_FILE: path.join(root, ".local", "demo-lab", projPartial, "demo.env"),
+      WW_DEMO_BIN: path.join(root, ".local", "demo-lab", projPartial, "bin", "ww"),
+      WW_DEMO_STATE_DIR_HOST: path.join(root, ".local", "demo-lab", projPartial, "state"),
+    }
+    execFileSync("docker", ["compose", "--project-name", projPartial, "--env-file", "/dev/null", "-f", path.join(root, "compose.demo.yaml"), "up", "-d", "--wait", "postgres"], { cwd: root, env: ptEnv, stdio: "ignore" })
+    execFileSync("docker", [
+      "compose", "--project-name", projPartial, "--env-file", "/dev/null", "-f", path.join(root, "compose.demo.yaml"),
+      "exec", "-T", "-e", `PGPASSWORD=${ownerPw}`, "postgres",
+      "psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", "ww_owner", "-d", "ww_journal",
+      "-c", "ALTER TABLE journal.events DISABLE TRIGGER USER; ALTER TABLE journal.events DISABLE TRIGGER ALL; DELETE FROM journal.events WHERE handle IN (SELECT handle FROM journal.proposals WHERE run_id='ww18-live-approval'); ALTER TABLE journal.events ENABLE TRIGGER ALL; DELETE FROM journal.proposals WHERE run_id='ww18-live-approval';",
+    ], { cwd: root, env: ptEnv, stdio: "ignore" })
+    const ptRestart = runLauncher("up", projPartial, portPartial, true)
+    assert.notEqual(ptRestart.status, 0, "expected partial-init refusal on restart")
+    const ptLogs = execFileSync("docker", ["compose", "--project-name", projPartial, "--env-file", "/dev/null", "-f", path.join(root, "compose.demo.yaml"), "logs", "demo"], { cwd: root, env: ptEnv, encoding: "utf8" })
+    assert.match(ptLogs, /partial demo initialization detected/)
+    assert.match(ptLogs, /make demo-lab-reset/)
+    runLauncher("reset", projPartial, portPartial)
+    startedPartial = false
+    recordCheck("partialInitRefused", true)
+    console.log("PASS: partial-init volume failed closed with scoped reset guidance")
 
     if (keepSecond) {
       console.log(`KEPT_FOR_BROWSER project=${projB} port=${portB} url=${baseB} run=ww18-live-approval op=${statusB.live.operation}`)
@@ -349,11 +443,9 @@ async function main() {
       startedB = false
     }
   } finally {
-    if (startedA) runLauncher("reset", projA, portA, true)
-    if (startedB && !keepSecond) runLauncher("reset", projB, portB, true)
-    if (createdForeign) {
-      spawnSync("docker", ["volume", "rm", "-f", foreignVol], { stdio: "ignore" })
-    }
+    process.removeListener("SIGINT", onSignal)
+    process.removeListener("SIGTERM", onSignal)
+    cleanupSync()
   }
 }
 

@@ -27,7 +27,7 @@ WW_DEMO_PROJECT=ww-demo-alt WW_DEMO_PORT=18081 make demo-lab
 When ready, the launcher prints loopback-only entrypoints (HTTP bound strictly to `127.0.0.1:<port>`, PostgreSQL stays internal with no host port `5432`):
 
 - Overview hub: `http://127.0.0.1:18080/`
-- Operator Console: `http://127.0.0.1:18080/operator.html` (use run ID `ww18-live-approval`)
+- Operator Console: `http://127.0.0.1:18080/operator.html#run=ww18-live-approval` (prefills run ID `ww18-live-approval`; non-demo `/operator.html` keeps its default `ww13-demo`)
 - Offline Evidence Timeline: `http://127.0.0.1:18080/timeline.html` (`connect-src 'none'`)
 - Offline 9-Case Report: `http://127.0.0.1:18080/report.html` (`connect-src 'none'`)
 - One-time enrollment tokens (mode `0600`, never printed in logs, URLs, or browser storage):
@@ -39,7 +39,7 @@ When ready, the launcher prints loopback-only entrypoints (HTTP bound strictly t
 | Time | Action | What to verify |
 |---|---|---|
 | `0:00–0:45` | Open `http://127.0.0.1:18080/` | Synthetic ticket `T-42`, scoped workspace `demo`, `External model calls: 0`. Explain why a tool reply of `accepted` cannot prove a write succeeded. |
-| `0:45–1:45` | Open `/operator.html`, paste token from `enroll-a.token` locally, set Run ID to `ww18-live-approval`, inspect the card (`T-42`, `internal`, `"Reviewed"`, `8 bytes`), click **Approve once** (optional: enable **Live updates** or open a second tab with `enroll-b.token` to observe stale `412`). | Card transitions `PENDING v1` → `APPROVED v2`. Refresh the overview hub to see the single-shot background dispatcher record `CONFIRMED / exact_change`, `calls: 1`, `effects: 1`, and export `live-approval.json`. |
+| `0:45–1:45` | Open `/operator.html#run=ww18-live-approval`, paste token from `enroll-a.token` locally, inspect the card (`T-42`, `internal`, `"Reviewed"`, `8 bytes`), and click **Approve once**. To rehearse competing reviewers, open a **separate browser context** (incognito/private window — **not** a second normal tab sharing the same `ww_session` cookie, which intentionally triggers `403` CSRF protection), enroll `enroll-b.token`, load `v1` with **Live updates** paused, let A approve (`200`), then have B submit reject (`412`) and refresh to see `APPROVED v2`. | Card transitions `PENDING v1` → `APPROVED v2`. Refresh the overview hub to see the single-shot background dispatcher record `CONFIRMED / exact_change`, `calls: 1`, `effects: 1`, and export `live-approval.json`. |
 | `1:45–3:00` | Compare `exact`, `public`, and `masked-internal` in the Overview table. | All three returned `accepted`, yet independent readback yielded `CONFIRMED / exact_change`, `CONFLICT / wrong_visibility`, and `UNKNOWN / missing_visibility`. |
 | `3:00–4:15` | Inspect `dropped` (and `before` for contrast) in the Overview table. | `dropped` lost its target reply (`lost_reply`) yet closed readback confirmed 1 exact note (`calls: 1`, `effects: 1`, zero resend). Clearly note these are scripted synthetic cases seeded on volume creation. |
 | `4:15–5:15` | Open `/timeline.html` (embedded links or paste `/demo/exports/masked-internal.json` / `live-approval.json`), navigate with keyboard (`Home`/`ArrowDown`/`End`), inspect `seq 6`, and run `bin/ww replay` offline on a saved export. | Structure status, evidence sufficiency, checksum status (`Structure only · checksum not verified` offline vs verified by `bin/ww replay`), and business verdict stay visibly separated. |
@@ -82,10 +82,10 @@ Open `web/dist-timeline/timeline.html` directly in a browser to inspect embedded
 ## Reviewer checklist
 
 - [ ] Overview hub displays `External model calls: 0` and exact synthetic/human-approval boundary.
-- [ ] `docker inspect --format '{{json .NetworkSettings.Ports}}' "$(docker compose -p ww-demo-lab -f compose.demo.yaml ps -q postgres)"` shows `null` (no host DB port).
+- [ ] `WW_DEMO_PROJECT=ww-demo-lab sh scripts/demo-lab.sh inspect-ports` shows `postgres: {"5432/tcp":null}` (zero host DB ports) and `demo` bound solely to `127.0.0.1:18080`.
 - [ ] `enroll-a.token` and `enroll-b.token` are mode `0600` and do not appear in URLs, logs, `/demo`, or `/demo/status`.
-- [ ] `ww18-live-approval` starts `PENDING v1` and transitions only after explicit human approval in `/operator.html`.
-- [ ] Stopping and restarting preserves volume state (`mode: resumed`) with unchanged operation IDs, heads, calls, and effects.
+- [ ] `ww18-live-approval` starts `PENDING v1` and transitions only after explicit human approval in `/operator.html#run=ww18-live-approval`.
+- [ ] Stopping and restarting preserves volume state (`mode: resumed`) with unchanged operation IDs, heads, and effects. Note: after a restart, `calls` shows `cached` (from prior manifest) or `unknown` (if manifest missing/mismatched) rather than pretending to be an independent post-restart RPC counter; PostgreSQL remains authoritative for persisted effects.
 - [ ] All 6 exported journals pass `bin/ww replay`.
 - [ ] `timeline.html` and `report.html` serve with `Content-Security-Policy: ... connect-src 'none'`.
 
