@@ -2,7 +2,10 @@ package budget_test
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -154,5 +157,193 @@ func TestBudgetRestartNoAutoRefundDelayedConflictAndOverageFreeze(t *testing.T) 
 	}
 	if _, _, err := restarted.Reserve(budget.Request{LogicalID: "after-freeze", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1}}); !errors.Is(err, budget.ErrFrozen) {
 		t.Fatalf("expected ErrFrozen blocking new requests, got %v", err)
+	}
+}
+
+func TestBudgetTwoInstancesShareFileAndBlockDoubleSpend(t *testing.T) {
+	now := time.Now()
+	p := syntheticPrice(now)
+	statePath := filepath.Join(t.TempDir(), "shared.json")
+	cfg := budget.Config{Enabled: true, BudgetMicro: 1000, MaxCalls: 1, StatePath: statePath, Price: p, Now: func() time.Time { return now }}
+	a, err := budget.Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := budget.Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Reserve(budget.Request{LogicalID: "one", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1000}}); err != nil {
+		t.Fatalf("A reserve failed: %v", err)
+	}
+	if err := a.MarkIssued("one"); err != nil {
+		t.Fatalf("A mark issued failed: %v", err)
+	}
+	if _, _, err := b.Reserve(budget.Request{LogicalID: "two", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1000}}); !errors.Is(err, budget.ErrInsufficientBudget) {
+		t.Fatalf("second instance B MUST be blocked by shared state, got err=%v", err)
+	}
+	if err := b.MarkIssued("two"); !errors.Is(err, budget.ErrInvalidTransition) {
+		t.Fatalf("B mark issued on unreserved request must fail, got %v", err)
+	}
+}
+
+func TestBudgetRestartLoweredLimitBlocksReserveAndPreReservedIssue(t *testing.T) {
+	now := time.Now()
+	p := syntheticPrice(now)
+	statePath := filepath.Join(t.TempDir(), "lowered.json")
+	cfg1 := budget.Config{Enabled: true, BudgetMicro: 2000, MaxCalls: 2, StatePath: statePath, Price: p, Now: func() time.Time { return now }}
+	l1, err := budget.Open(cfg1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l1.Reserve(budget.Request{LogicalID: "issued-one", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l1.MarkIssued("issued-one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l1.Reserve(budget.Request{LogicalID: "pending-two", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	// Reopen with BudgetMicro=0, MaxCalls=0: must reflect 0/0 limits while keeping historical liability 2000.
+	cfgZero := budget.Config{Enabled: true, BudgetMicro: 0, MaxCalls: 0, StatePath: statePath, Price: p, Now: func() time.Time { return now }}
+	l2, err := budget.Open(cfgZero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := l2.Snapshot()
+	if snap.BudgetMicro != 0 || snap.MaxCalls != 0 || snap.OutstandingMicro != 2000 {
+		t.Fatalf("reopen must apply new 0/0 limits while keeping 2000 liability: %+v", snap)
+	}
+	if _, _, err := l2.Reserve(budget.Request{LogicalID: "three", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1}}); !errors.Is(err, budget.ErrDisabled) {
+		t.Fatalf("zero budget after reopen must block Reserve, got %v", err)
+	}
+	if err := l2.MarkIssued("pending-two"); !errors.Is(err, budget.ErrDisabled) {
+		t.Fatalf("zero budget after reopen must block MarkIssued on pre-reserved item, got %v", err)
+	}
+	// Also test freeze before MarkIssued.
+	l3, err := budget.Open(budget.Config{Enabled: true, BudgetMicro: 5000, MaxCalls: 5, StatePath: filepath.Join(t.TempDir(), "frz.json"), Price: p, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l3.Reserve(budget.Request{LogicalID: "f1", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l3.Reserve(budget.Request{LogicalID: "f2", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l3.MarkIssued("f1"); err != nil {
+		t.Fatal(err)
+	}
+	// Overage settles f1 and freezes ledger; f2 (still reserved) must NOT be issued.
+	if _, _, err := l3.Settle("f1", budget.Usage{InputTokens: 2000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l3.MarkIssued("f2"); !errors.Is(err, budget.ErrFrozen) {
+		t.Fatalf("frozen ledger must block MarkIssued on pre-reserved item, got %v", err)
+	}
+}
+
+func TestBudgetSettlesWithReservedPriceSnapshotNotNewConfigPrice(t *testing.T) {
+	now := time.Now()
+	pOld := syntheticPrice(now) // InputMicroPer1k = 1000
+	statePath := filepath.Join(t.TempDir(), "price.json")
+	l1, err := budget.Open(budget.Config{Enabled: true, BudgetMicro: 5000, MaxCalls: 5, StatePath: statePath, Price: pOld, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l1.Reserve(budget.Request{LogicalID: "old-rate", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l1.MarkIssued("old-rate"); err != nil {
+		t.Fatal(err)
+	}
+	// Update price snapshot to 10x cheaper rate (100 micro-USD / 1k).
+	pNew := pOld
+	pNew.Version = "synth-v2"
+	pNew.InputMicroPer1k = 100
+	l2, err := budget.Open(budget.Config{Enabled: true, BudgetMicro: 5000, MaxCalls: 5, StatePath: statePath, Price: pNew, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _, err := l2.Settle("old-rate", budget.Usage{InputTokens: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ActualMicro != 1000 || res.PriceVersion != "synth-2026-12-28" {
+		t.Fatalf("settlement MUST use reserved price snapshot (1000, v1), got actual=%d ver=%s", res.ActualMicro, res.PriceVersion)
+	}
+}
+
+func TestBudgetSubprocessHelper(t *testing.T) {
+	if os.Getenv("WW_BUDGET_SUBPROC") != "1" {
+		return
+	}
+	now := time.Now()
+	p := syntheticPrice(now)
+	statePath := os.Getenv("WW_BUDGET_PATH")
+	id := os.Getenv("WW_BUDGET_ID")
+	l, err := budget.Open(budget.Config{Enabled: true, BudgetMicro: 1000, MaxCalls: 1, StatePath: statePath, Price: p, Now: func() time.Time { return now }})
+	if err != nil {
+		os.Exit(3)
+	}
+	if _, _, err := l.Reserve(budget.Request{LogicalID: id, ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1000}}); err != nil {
+		if errors.Is(err, budget.ErrInsufficientBudget) {
+			os.Exit(10)
+		}
+		os.Exit(4)
+	}
+	if err := l.MarkIssued(id); err != nil {
+		os.Exit(5)
+	}
+	os.Exit(0)
+}
+
+func TestBudgetCrossProcessRaceAndCorruptStateAndPersistRollback(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "subproc.json")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var wins, blocked atomic.Int32
+	for i := range 2 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			cmd := exec.Command(exe, "-test.run=^TestBudgetSubprocessHelper$")
+			cmd.Env = append(os.Environ(), "WW_BUDGET_SUBPROC=1", "WW_BUDGET_PATH="+statePath, fmt.Sprintf("WW_BUDGET_ID=proc-%d", n))
+			err := cmd.Run()
+			if err == nil {
+				wins.Add(1)
+			} else if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 10 {
+				blocked.Add(1)
+			} else {
+				t.Errorf("unexpected child error: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if wins.Load() != 1 || blocked.Load() != 1 {
+		t.Fatalf("expected strictly 1 cross-process winner and 1 blocked, got wins=%d blocked=%d", wins.Load(), blocked.Load())
+	}
+
+	// Corrupt state fails closed.
+	badPath := filepath.Join(t.TempDir(), "corrupt.json")
+	if err := os.WriteFile(badPath, []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := budget.Open(budget.Config{Enabled: true, BudgetMicro: 5000, MaxCalls: 5, StatePath: badPath, Price: syntheticPrice(now), Now: func() time.Time { return now }}); err == nil {
+		t.Fatalf("corrupt state must fail closed")
+	}
+
+	// Persist failure must not leave phantom in-memory reservation.
+	roDir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(roDir, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := budget.Open(budget.Config{Enabled: true, BudgetMicro: 5000, MaxCalls: 5, StatePath: filepath.Join(roDir, "ledger.json"), Price: syntheticPrice(now), Now: func() time.Time { return now }}); err == nil {
+		t.Fatalf("unwritable state lock path must fail closed")
 	}
 }

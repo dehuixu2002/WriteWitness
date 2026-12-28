@@ -1,7 +1,8 @@
 // Package budget implements WW-24: an offline, fail-closed, durable model
 // spend ledger with versioned synthetic price snapshots, integer micro-dollar
-// ceiling rounding with overflow checks, atomic pre-reservation, restart
-// recovery, and zero auto-refund on ambiguous timeouts/crashes.
+// ceiling rounding with overflow checks, cross-instance/cross-process flock
+// serialization, immutable per-reservation price binding, restart recovery,
+// and zero auto-refund on ambiguous timeouts/crashes.
 package budget
 
 import (
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -28,40 +30,61 @@ const (
 )
 
 var (
-	ErrDisabled             = errors.New("model execution is disabled by default")
-	ErrFrozen               = errors.New("budget ledger is frozen after overage or conflict")
-	ErrInvalidPrice         = errors.New("missing, invalid, or expired price snapshot")
-	ErrOverflow             = errors.New("monetary calculation overflow")
-	ErrInsufficientBudget   = errors.New("insufficient remaining budget or call quota")
-	ErrParamMismatch        = errors.New("logical request ID already bound to different parameters")
-	ErrInvalidTransition    = errors.New("invalid reservation state transition")
-	ErrSettlementConflict   = errors.New("conflicting settlement receipt; flagged for reconciliation")
-	ErrNotProvenUnsent      = errors.New("cannot cancel or refund reservation that may have been sent")
+	ErrDisabled           = errors.New("model execution is disabled by default")
+	ErrFrozen             = errors.New("budget ledger is frozen after overage or conflict")
+	ErrInvalidPrice       = errors.New("missing, invalid, or expired price snapshot")
+	ErrOverflow           = errors.New("monetary calculation overflow")
+	ErrInsufficientBudget = errors.New("insufficient remaining budget or call quota")
+	ErrParamMismatch      = errors.New("logical request ID already bound to different parameters")
+	ErrInvalidTransition  = errors.New("invalid reservation state transition")
+	ErrSettlementConflict = errors.New("conflicting settlement receipt; flagged for reconciliation")
+	ErrNotProvenUnsent    = errors.New("cannot cancel or refund reservation that may have been sent")
+
+	pathMuGuard sync.Mutex
+	pathMuMap   = map[string]*sync.Mutex{}
 )
+
+func pathMutex(absPath string) *sync.Mutex {
+	pathMuGuard.Lock()
+	defer pathMuGuard.Unlock()
+	m, ok := pathMuMap[absPath]
+	if !ok {
+		m = &sync.Mutex{}
+		pathMuMap[absPath] = m
+	}
+	return m
+}
 
 // PriceSnapshot versions synthetic or explicit provider token rates in integer
 // micro-dollars (1 USD = 1_000_000 micro-dollars) per 1,000 tokens.
 type PriceSnapshot struct {
-	Version              string    `json:"version"`
-	Provider             string    `json:"provider"`
-	ModelSnapshot        string    `json:"modelSnapshot"`
-	Currency             string    `json:"currency"`
-	Unit                 string    `json:"unit"` // "per_1k_tokens"
-	Source               string    `json:"source"`
-	InputMicroPer1k      int64     `json:"inputMicroPer1k"`
-	CachedInputMicroPer1k int64    `json:"cachedInputMicroPer1k"`
-	OutputMicroPer1k     int64     `json:"outputMicroPer1k"`
-	OtherFlatMicro       int64     `json:"otherFlatMicro"`
-	ValidFrom            time.Time `json:"validFrom"`
-	ValidUntil           time.Time `json:"validUntil"`
+	Version               string    `json:"version"`
+	Provider              string    `json:"provider"`
+	ModelSnapshot         string    `json:"modelSnapshot"`
+	Currency              string    `json:"currency"`
+	Unit                  string    `json:"unit"` // "per_1k_tokens"
+	Source                string    `json:"source"`
+	InputMicroPer1k       int64     `json:"inputMicroPer1k"`
+	CachedInputMicroPer1k int64     `json:"cachedInputMicroPer1k"`
+	OutputMicroPer1k      int64     `json:"outputMicroPer1k"`
+	OtherFlatMicro        int64     `json:"otherFlatMicro"`
+	ValidFrom             time.Time `json:"validFrom"`
+	ValidUntil            time.Time `json:"validUntil"`
 }
 
-func (p PriceSnapshot) Validate(now time.Time) error {
+func (p PriceSnapshot) validateFields() error {
 	if p.Version == "" || p.Provider == "" || p.ModelSnapshot == "" || p.Currency == "" || p.Unit != "per_1k_tokens" || p.Source == "" {
 		return ErrInvalidPrice
 	}
 	if p.InputMicroPer1k < 0 || p.CachedInputMicroPer1k < 0 || p.OutputMicroPer1k < 0 || p.OtherFlatMicro < 0 {
 		return ErrInvalidPrice
+	}
+	return nil
+}
+
+func (p PriceSnapshot) Validate(now time.Time) error {
+	if err := p.validateFields(); err != nil {
+		return err
 	}
 	if p.ValidUntil.IsZero() || now.Before(p.ValidFrom) || now.After(p.ValidUntil) {
 		return ErrInvalidPrice
@@ -155,30 +178,31 @@ func (r Request) ParamDigest() string {
 }
 
 type Reservation struct {
-	LogicalID       string `json:"logicalId"`
-	ParamDigest     string `json:"paramDigest"`
-	PriceVersion    string `json:"priceVersion"`
-	State           string `json:"state"`
-	ReservedMicro   int64  `json:"reservedMicro"`
-	ActualMicro     int64  `json:"actualMicro,omitempty"`
-	OverageMicro    int64  `json:"overageMicro,omitempty"`
-	SettledUsage    *Usage `json:"settledUsage,omitempty"`
-	Note            string `json:"note,omitempty"`
-	ReconcileFlag   bool   `json:"reconcileFlag,omitempty"`
+	LogicalID     string        `json:"logicalId"`
+	ParamDigest   string        `json:"paramDigest"`
+	PriceVersion  string        `json:"priceVersion"`
+	Price         PriceSnapshot `json:"price"` // Bound immutably at reserve time.
+	State         string        `json:"state"`
+	ReservedMicro int64         `json:"reservedMicro"`
+	ActualMicro   int64         `json:"actualMicro,omitempty"`
+	OverageMicro  int64         `json:"overageMicro,omitempty"`
+	SettledUsage  *Usage        `json:"settledUsage,omitempty"`
+	Note          string        `json:"note,omitempty"`
+	ReconcileFlag bool          `json:"reconcileFlag,omitempty"`
 }
 
 type persistedState struct {
-	Schema          string                  `json:"schema"`
-	Enabled         bool                    `json:"enabled"`
-	BudgetMicro     int64                   `json:"budgetMicro"`
-	MaxCalls        int                     `json:"maxCalls"`
-	Frozen          bool                    `json:"frozen"`
-	FreezeReason    string                  `json:"freezeReason,omitempty"`
-	SettledMicro    int64                   `json:"settledMicro"`
-	OutstandingMicro int64                  `json:"outstandingMicro"`
-	ActiveCalls     int                     `json:"activeCalls"`
-	TotalActualOverage int64                `json:"totalActualOverage"`
-	Reservations    map[string]*Reservation `json:"reservations"`
+	Schema             string                  `json:"schema"`
+	Enabled            bool                    `json:"enabled"`
+	BudgetMicro        int64                   `json:"budgetMicro"`
+	MaxCalls           int                     `json:"maxCalls"`
+	Frozen             bool                    `json:"frozen"`
+	FreezeReason       string                  `json:"freezeReason,omitempty"`
+	SettledMicro       int64                   `json:"settledMicro"`
+	OutstandingMicro   int64                   `json:"outstandingMicro"`
+	ActiveCalls        int                     `json:"activeCalls"`
+	TotalActualOverage int64                   `json:"totalActualOverage"`
+	Reservations       map[string]*Reservation `json:"reservations"`
 }
 
 // Config defaults strictly fail-closed: Enabled=false, BudgetMicro=0, MaxCalls=0.
@@ -193,55 +217,86 @@ type Config struct {
 }
 
 type Ledger struct {
-	mu    sync.Mutex
-	cfg   Config
-	state persistedState
+	mu       sync.Mutex
+	absState string
+	lockPath string
+	cfg      Config
+	state    persistedState
 }
 
-func Open(cfg Config) (*Ledger, error) {
-	if cfg.Now == nil {
-		cfg.Now = time.Now
+func freshState(cfg Config) persistedState {
+	return persistedState{
+		Schema:       LedgerSchema,
+		Enabled:      cfg.Enabled,
+		BudgetMicro:  cfg.BudgetMicro,
+		MaxCalls:     cfg.MaxCalls,
+		Reservations: map[string]*Reservation{},
 	}
-	l := &Ledger{
-		cfg: cfg,
-		state: persistedState{
-			Schema:       LedgerSchema,
-			Enabled:      cfg.Enabled,
-			BudgetMicro:  cfg.BudgetMicro,
-			MaxCalls:     cfg.MaxCalls,
-			Reservations: map[string]*Reservation{},
-		},
+}
+
+func applyConfigBounds(st *persistedState, cfg Config) {
+	// Never resurrect higher or enabled limits from stale disk state.
+	st.Schema = LedgerSchema
+	st.Enabled = cfg.Enabled
+	st.BudgetMicro = cfg.BudgetMicro
+	st.MaxCalls = cfg.MaxCalls
+	if st.Reservations == nil {
+		st.Reservations = map[string]*Reservation{}
 	}
-	if cfg.StatePath != "" {
-		if raw, err := os.ReadFile(cfg.StatePath); err == nil {
-			if err := json.Unmarshal(raw, &l.state); err != nil {
-				return nil, fmt.Errorf("corrupt budget ledger state: %w", err)
-			}
-			if l.state.Reservations == nil {
-				l.state.Reservations = map[string]*Reservation{}
-			}
-			// Keep configured enablement bounded by fail-closed defaults on restart.
-			l.state.Enabled = cfg.Enabled
-		} else if !os.IsNotExist(err) {
-			return nil, err
+	recompute(st)
+}
+
+func recompute(st *persistedState) {
+	var settled, outstanding, overage int64
+	active := 0
+	for _, r := range st.Reservations {
+		switch r.State {
+		case StateSettled:
+			settled += r.ActualMicro
+			overage += r.OverageMicro
+			active++
+		case StateReserved, StateIssued, StateUnsettled:
+			outstanding += r.ReservedMicro
+			active++
+		case StateCanceledUnsent:
+			// Proven unsent: releases reserved quota.
 		}
 	}
-	return l, nil
+	st.SettledMicro = settled
+	st.OutstandingMicro = outstanding
+	st.ActiveCalls = active
+	st.TotalActualOverage = overage
 }
 
-func (l *Ledger) persistLocked() error {
-	if l.cfg.StatePath == "" {
-		return nil
+func readStateFile(path string, cfg Config) (persistedState, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return freshState(cfg), nil
+		}
+		return persistedState{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(l.cfg.StatePath), 0o755); err != nil {
+	var st persistedState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return persistedState{}, fmt.Errorf("corrupt budget ledger state: %w", err)
+	}
+	if st.Schema != "" && st.Schema != LedgerSchema {
+		return persistedState{}, fmt.Errorf("unsupported budget ledger schema %q", st.Schema)
+	}
+	applyConfigBounds(&st, cfg)
+	return st, nil
+}
+
+func writeStateAtomic(path string, st persistedState) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(l.state, "", "  ")
+	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	tmp := l.cfg.StatePath + ".tmp"
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -257,186 +312,272 @@ func (l *Ledger) persistLocked() error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, l.cfg.StatePath)
+	return os.Rename(tmp, path)
 }
 
-func (l *Ledger) recomputeLocked() {
-	var settled, outstanding, overage int64
-	active := 0
-	for _, r := range l.state.Reservations {
-		switch r.State {
-		case StateSettled:
-			settled += r.ActualMicro
-			overage += r.OverageMicro
-			active++
-		case StateReserved, StateIssued, StateUnsettled:
-			outstanding += r.ReservedMicro
-			active++
-		case StateCanceledUnsent:
-			// Proven unsent: releases reserved quota.
+func (l *Ledger) withLockedState(persistOnOK bool, fn func(*persistedState) (bool, error)) error {
+	if l.absState == "" {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		cp := l.cloneInMem()
+		applyConfigBounds(&cp, l.cfg)
+		dirty, err := fn(&cp)
+		if dirty || err == nil {
+			l.state = cp
+		}
+		return err
+	}
+
+	pm := pathMutex(l.absState)
+	pm.Lock()
+	defer pm.Unlock()
+
+	lf, err := os.OpenFile(l.lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+
+	st, err := readStateFile(l.absState, l.cfg)
+	if err != nil {
+		return err
+	}
+	forcePersist, callErr := fn(&st)
+	if (callErr == nil && persistOnOK) || forcePersist {
+		if werr := writeStateAtomic(l.absState, st); werr != nil {
+			return werr
+		}
+		l.mu.Lock()
+		l.state = st
+		l.mu.Unlock()
+	} else {
+		l.mu.Lock()
+		l.state = st
+		l.mu.Unlock()
+	}
+	return callErr
+}
+
+func (l *Ledger) cloneInMem() persistedState {
+	b, _ := json.Marshal(l.state)
+	var cp persistedState
+	_ = json.Unmarshal(b, &cp)
+	if cp.Reservations == nil {
+		cp.Reservations = map[string]*Reservation{}
+	}
+	return cp
+}
+
+func Open(cfg Config) (*Ledger, error) {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	l := &Ledger{
+		cfg:   cfg,
+		state: freshState(cfg),
+	}
+	if cfg.StatePath != "" {
+		abs, err := filepath.Abs(cfg.StatePath)
+		if err != nil {
+			return nil, err
+		}
+		l.absState = abs
+		l.lockPath = abs + ".lock"
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			return nil, err
+		}
+		// Probe sidecar lock creation immediately so unwritable paths fail closed.
+		lf, err := os.OpenFile(l.lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		_ = lf.Close()
+		// Validate any existing state file right away.
+		if err := l.withLockedState(false, func(*persistedState) (bool, error) { return false, nil }); err != nil {
+			return nil, err
 		}
 	}
-	l.state.SettledMicro = settled
-	l.state.OutstandingMicro = outstanding
-	l.state.ActiveCalls = active
-	l.state.TotalActualOverage = overage
+	return l, nil
 }
 
 // Reserve atomically checks enablement, price validity, freeze flag, idempotency,
-// and remaining budget + call quota before durably persisting the reservation.
+// and remaining budget + call quota before durably persisting the reservation
+// together with an immutable copy of the active PriceSnapshot.
 func (l *Ledger) Reserve(req Request) (Reservation, bool, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.state.Enabled || l.state.BudgetMicro <= 0 || l.state.MaxCalls <= 0 {
-		return Reservation{}, false, ErrDisabled
-	}
-	if req.LogicalID == "" || req.ModelSnapshot == "" {
-		return Reservation{}, false, errors.New("missing logicalId or modelSnapshot")
-	}
-	digest := req.ParamDigest()
-	if existing, ok := l.state.Reservations[req.LogicalID]; ok {
-		if existing.ParamDigest != digest {
-			return Reservation{}, false, ErrParamMismatch
+	var out Reservation
+	var dup bool
+	err := l.withLockedState(true, func(st *persistedState) (bool, error) {
+		if !st.Enabled || st.BudgetMicro <= 0 || st.MaxCalls <= 0 {
+			return false, ErrDisabled
 		}
-		return *existing, true, nil
-	}
-	if l.state.Frozen {
-		return Reservation{}, false, ErrFrozen
-	}
-	if err := l.cfg.Price.Validate(l.cfg.Now()); err != nil || req.ModelSnapshot != l.cfg.Price.ModelSnapshot {
-		return Reservation{}, false, ErrInvalidPrice
-	}
-	cost, err := l.cfg.Price.ComputeCostMicro(req.MaxUsage)
+		if req.LogicalID == "" || req.ModelSnapshot == "" {
+			return false, errors.New("missing logicalId or modelSnapshot")
+		}
+		digest := req.ParamDigest()
+		if existing, ok := st.Reservations[req.LogicalID]; ok {
+			if existing.ParamDigest != digest {
+				return false, ErrParamMismatch
+			}
+			out = *existing
+			dup = true
+			return false, nil
+		}
+		if st.Frozen {
+			return false, ErrFrozen
+		}
+		if err := l.cfg.Price.Validate(l.cfg.Now()); err != nil || req.ModelSnapshot != l.cfg.Price.ModelSnapshot {
+			return false, ErrInvalidPrice
+		}
+		cost, err := l.cfg.Price.ComputeCostMicro(req.MaxUsage)
+		if err != nil {
+			return false, err
+		}
+		recompute(st)
+		used, err := addChecked(st.SettledMicro, st.OutstandingMicro)
+		if err != nil {
+			return false, err
+		}
+		nextUsed, err := addChecked(used, cost)
+		if err != nil {
+			return false, err
+		}
+		if nextUsed > st.BudgetMicro || st.ActiveCalls+1 > st.MaxCalls {
+			return false, ErrInsufficientBudget
+		}
+		res := &Reservation{
+			LogicalID:     req.LogicalID,
+			ParamDigest:   digest,
+			PriceVersion:  l.cfg.Price.Version,
+			Price:         l.cfg.Price,
+			State:         StateReserved,
+			ReservedMicro: cost,
+		}
+		st.Reservations[req.LogicalID] = res
+		recompute(st)
+		out = *res
+		return true, nil
+	})
 	if err != nil {
 		return Reservation{}, false, err
 	}
-	l.recomputeLocked()
-	used, err := addChecked(l.state.SettledMicro, l.state.OutstandingMicro)
-	if err != nil {
-		return Reservation{}, false, err
-	}
-	nextUsed, err := addChecked(used, cost)
-	if err != nil {
-		return Reservation{}, false, err
-	}
-	if nextUsed > l.state.BudgetMicro || l.state.ActiveCalls+1 > l.state.MaxCalls {
-		return Reservation{}, false, ErrInsufficientBudget
-	}
-	res := &Reservation{
-		LogicalID:     req.LogicalID,
-		ParamDigest:   digest,
-		PriceVersion:  l.cfg.Price.Version,
-		State:         StateReserved,
-		ReservedMicro: cost,
-	}
-	l.state.Reservations[req.LogicalID] = res
-	l.recomputeLocked()
-	if err := l.persistLocked(); err != nil {
-		delete(l.state.Reservations, req.LogicalID)
-		l.recomputeLocked()
-		return Reservation{}, false, err
-	}
-	return *res, false, nil
+	return out, dup, nil
 }
 
 // MarkIssued durably records that dispatch to the adapter has started.
-// After MarkIssued, timeouts or crashes can NEVER auto-refund.
+// It re-checks enablement, budget bounds, and freeze flag so disabled or frozen
+// ledgers can NEVER issue even a previously reserved unsent request.
 func (l *Ledger) MarkIssued(logicalID string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	r, ok := l.state.Reservations[logicalID]
-	if !ok {
-		return ErrInvalidTransition
-	}
-	if r.State != StateReserved {
-		return ErrInvalidTransition
-	}
-	prev := r.State
-	r.State = StateIssued
-	if err := l.persistLocked(); err != nil {
-		r.State = prev
-		return err
-	}
-	return nil
+	return l.withLockedState(true, func(st *persistedState) (bool, error) {
+		r, ok := st.Reservations[logicalID]
+		if !ok || r.State != StateReserved {
+			return false, ErrInvalidTransition
+		}
+		if !st.Enabled || st.BudgetMicro <= 0 || st.MaxCalls <= 0 {
+			return false, ErrDisabled
+		}
+		if st.Frozen {
+			return false, ErrFrozen
+		}
+		recompute(st)
+		if st.SettledMicro+st.OutstandingMicro > st.BudgetMicro || st.ActiveCalls > st.MaxCalls {
+			return false, ErrInsufficientBudget
+		}
+		r.State = StateIssued
+		return true, nil
+	})
 }
 
 // MarkUnsettled keeps the full reservation locked on timeout, crash, missing usage, or ambiguous provider error.
 func (l *Ledger) MarkUnsettled(logicalID, reason string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	r, ok := l.state.Reservations[logicalID]
-	if !ok || (r.State != StateIssued && r.State != StateUnsettled) {
-		return ErrInvalidTransition
-	}
-	r.State = StateUnsettled
-	r.Note = reason
-	return l.persistLocked()
+	return l.withLockedState(true, func(st *persistedState) (bool, error) {
+		r, ok := st.Reservations[logicalID]
+		if !ok || (r.State != StateIssued && r.State != StateUnsettled) {
+			return false, ErrInvalidTransition
+		}
+		r.State = StateUnsettled
+		r.Note = reason
+		return true, nil
+	})
 }
 
 // CancelProvenUnsent releases a reservation ONLY if MarkIssued was never entered.
 func (l *Ledger) CancelProvenUnsent(logicalID, reason string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	r, ok := l.state.Reservations[logicalID]
-	if !ok {
-		return ErrInvalidTransition
-	}
-	if r.State != StateReserved {
-		return ErrNotProvenUnsent
-	}
-	r.State = StateCanceledUnsent
-	r.Note = reason
-	l.recomputeLocked()
-	return l.persistLocked()
+	return l.withLockedState(true, func(st *persistedState) (bool, error) {
+		r, ok := st.Reservations[logicalID]
+		if !ok {
+			return false, ErrInvalidTransition
+		}
+		if r.State != StateReserved {
+			return false, ErrNotProvenUnsent
+		}
+		r.State = StateCanceledUnsent
+		r.Note = reason
+		recompute(st)
+		return true, nil
+	})
 }
 
-// Settle records final usage once. Identical duplicate receipts are idempotent.
-// Conflicting receipts flag reconciliation and freeze new requests without overwriting settled spend.
-// Actual overages above reserved/budget are recorded accurately (never truncated) and freeze new requests.
+// Settle records final usage once using the immutable PriceSnapshot bound at Reserve time.
+// Identical duplicate receipts are idempotent. Conflicting receipts flag reconciliation
+// and freeze new requests without overwriting settled spend. Actual overages are recorded
+// unclipped and freeze new requests.
 func (l *Ledger) Settle(logicalID string, usage Usage) (Reservation, bool, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	r, ok := l.state.Reservations[logicalID]
-	if !ok {
-		return Reservation{}, false, ErrInvalidTransition
-	}
-	actual, err := l.cfg.Price.ComputeCostMicro(usage)
+	var out Reservation
+	var dup bool
+	err := l.withLockedState(true, func(st *persistedState) (bool, error) {
+		r, ok := st.Reservations[logicalID]
+		if !ok {
+			return false, ErrInvalidTransition
+		}
+		if err := r.Price.validateFields(); err != nil || r.Price.Version != r.PriceVersion {
+			return false, ErrInvalidPrice
+		}
+		actual, err := r.Price.ComputeCostMicro(usage)
+		if err != nil {
+			return false, err
+		}
+		if r.State == StateSettled {
+			if r.SettledUsage != nil && *r.SettledUsage == usage && r.ActualMicro == actual {
+				out = *r
+				dup = true
+				return false, nil
+			}
+			r.ReconcileFlag = true
+			st.Frozen = true
+			st.FreezeReason = "conflicting_settlement:" + logicalID
+			out = *r
+			return true, ErrSettlementConflict
+		}
+		if r.State != StateIssued && r.State != StateUnsettled {
+			return false, ErrInvalidTransition
+		}
+		uCopy := usage
+		r.State = StateSettled
+		r.SettledUsage = &uCopy
+		r.ActualMicro = actual
+		if actual > r.ReservedMicro {
+			r.OverageMicro = actual - r.ReservedMicro
+			st.Frozen = true
+			st.FreezeReason = "actual_overage:" + logicalID
+		}
+		recompute(st)
+		if st.SettledMicro+st.OutstandingMicro > st.BudgetMicro {
+			st.Frozen = true
+			if st.FreezeReason == "" {
+				st.FreezeReason = "budget_exceeded:" + logicalID
+			}
+		}
+		out = *r
+		return true, nil
+	})
 	if err != nil {
-		return Reservation{}, false, err
+		return out, false, err
 	}
-	if r.State == StateSettled {
-		if r.SettledUsage != nil && *r.SettledUsage == usage && r.ActualMicro == actual {
-			return *r, true, nil
-		}
-		r.ReconcileFlag = true
-		l.state.Frozen = true
-		l.state.FreezeReason = "conflicting_settlement:" + logicalID
-		_ = l.persistLocked()
-		return *r, false, ErrSettlementConflict
-	}
-	if r.State != StateIssued && r.State != StateUnsettled {
-		return Reservation{}, false, ErrInvalidTransition
-	}
-	uCopy := usage
-	r.State = StateSettled
-	r.SettledUsage = &uCopy
-	r.ActualMicro = actual
-	if actual > r.ReservedMicro {
-		r.OverageMicro = actual - r.ReservedMicro
-		l.state.Frozen = true
-		l.state.FreezeReason = "actual_overage:" + logicalID
-	}
-	l.recomputeLocked()
-	if l.state.SettledMicro+l.state.OutstandingMicro > l.state.BudgetMicro {
-		l.state.Frozen = true
-		if l.state.FreezeReason == "" {
-			l.state.FreezeReason = "budget_exceeded:" + logicalID
-		}
-	}
-	if err := l.persistLocked(); err != nil {
-		return Reservation{}, false, err
-	}
-	return *r, false, nil
+	return out, dup, nil
 }
 
 type Snapshot struct {
@@ -455,18 +596,21 @@ type Snapshot struct {
 }
 
 func (l *Ledger) Snapshot() Snapshot {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.recomputeLocked()
-	rem := l.state.BudgetMicro - l.state.SettledMicro - l.state.OutstandingMicro
-	if rem < 0 {
-		rem = 0
-	}
-	return Snapshot{
-		Schema: LedgerSchema, Enabled: l.state.Enabled, BudgetMicro: l.state.BudgetMicro,
-		MaxCalls: l.state.MaxCalls, Frozen: l.state.Frozen, FreezeReason: l.state.FreezeReason,
-		SettledMicro: l.state.SettledMicro, OutstandingMicro: l.state.OutstandingMicro,
-		ActiveCalls: l.state.ActiveCalls, TotalActualOverage: l.state.TotalActualOverage,
-		RemainingMicro: rem, Source: "synthetic_offline_ledger",
-	}
+	var snap Snapshot
+	_ = l.withLockedState(false, func(st *persistedState) (bool, error) {
+		recompute(st)
+		rem := st.BudgetMicro - st.SettledMicro - st.OutstandingMicro
+		if rem < 0 {
+			rem = 0
+		}
+		snap = Snapshot{
+			Schema: LedgerSchema, Enabled: st.Enabled, BudgetMicro: st.BudgetMicro,
+			MaxCalls: st.MaxCalls, Frozen: st.Frozen, FreezeReason: st.FreezeReason,
+			SettledMicro: st.SettledMicro, OutstandingMicro: st.OutstandingMicro,
+			ActiveCalls: st.ActiveCalls, TotalActualOverage: st.TotalActualOverage,
+			RemainingMicro: rem, Source: "synthetic_offline_ledger",
+		}
+		return false, nil
+	})
+	return snap
 }
