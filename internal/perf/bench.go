@@ -1,0 +1,725 @@
+// Package perf implements WW-23: an offline, fixed-arrival latency,
+// throughput, and saturation harness comparing direct_fixture, pass_through,
+// policy_only, claim_audit, and full_verification on the same logical task,
+// plus standalone micro-benchmarks and a no-op load-driver control.
+package perf
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"writewitness.local/ww/internal/policy"
+	"writewitness.local/ww/internal/verify"
+)
+
+const (
+	ReportSchema         = "ww.perf-bench.v1"
+	DescriptiveThreshold = 10000
+	FullWarmupSec        = 15
+	FullMeasureSec       = 60
+	FullRepeats          = 3
+)
+
+var (
+	Modes        = []string{"direct_fixture", "pass_through", "policy_only", "claim_audit", "full_verification"}
+	FullPayloads = []int{256, 512}
+	FullClients  = []int{1, 8, 32}
+	FullRates    = []int{5, 10, 25}
+)
+
+type FrozenTargets struct {
+	LocalClaimP95Ms             float64 `json:"localClaimP95Ms"`
+	UnplannedTransportErrorRate float64 `json:"unplannedTransportErrorRate"`
+	TargetOnly                  bool    `json:"targetOnly"`
+	Note                        string  `json:"note"`
+}
+
+type EnvLock struct {
+	GoVersion      string `json:"goVersion"`
+	OS             string `json:"os"`
+	Arch           string `json:"arch"`
+	NumCPU         int    `json:"numCpu"`
+	SourceSHA      string `json:"sourceSha"`
+	DirtyTree      bool   `json:"dirtyTree"`
+	PowerAndLoad   string `json:"powerAndBackgroundLoad"`
+	PostgresConfig string `json:"postgresConfig"`
+	DBContainerRSS string `json:"dbContainerRss"`
+	EventToUI      string `json:"eventToUi"`
+}
+
+type LatencySummary struct {
+	Samples    int     `json:"samples"`
+	MinUs      float64 `json:"minUs"`
+	P50Us      float64 `json:"p50Us"`
+	P95Us      float64 `json:"p95Us"`
+	P99Us      float64 `json:"p99Us"`
+	MaxUs      float64 `json:"maxUs"`
+	Confidence string  `json:"confidence"` // "descriptive" (<10000) | "stable_candidate" (>=10000)
+}
+
+type LayerProfile struct {
+	Enabled []string `json:"enabled"`
+	Omitted []string `json:"omitted"`
+}
+
+type CellSpec struct {
+	Mode       string        `json:"mode"`
+	PayloadB   int           `json:"payloadBytes"`
+	Clients    int           `json:"clients"`
+	RateOpsSec int           `json:"rateOpsSec"`
+	Repeat     int           `json:"repeat"`
+	Warmup     time.Duration `json:"-"`
+	Measure    time.Duration `json:"-"`
+	QueueCap   int           `json:"queueCap"`
+	Cold       bool          `json:"cold"`
+	Anchor     bool          `json:"anchor"`
+}
+
+type CellResult struct {
+	Mode                     string         `json:"mode"`
+	PayloadB                 int            `json:"payloadBytes"`
+	Clients                  int            `json:"clients"`
+	RateOpsSec               int            `json:"rateOpsSec"`
+	Repeat                   int            `json:"repeat"`
+	Cold                     bool           `json:"cold"`
+	Anchor                   bool           `json:"anchor"`
+	WarmupMs                 int64          `json:"warmupMs"`
+	MeasureMs                int64          `json:"measureMs"`
+	QueueCap                 int            `json:"queueCap"`
+	Offered                  int64          `json:"offered"`
+	Started                  int64          `json:"started"`
+	Completed                int64          `json:"completed"`
+	DistinctSuccessOpsPerSec float64        `json:"distinctSuccessOpsPerSec"`
+	DurableEventsPerSec      float64        `json:"durableEventsPerSec"`
+	MissedArrivals           int64          `json:"missedArrivals"`
+	DroppedOrRejected        int64          `json:"droppedOrRejected"`
+	Timeouts                 int64          `json:"timeouts"`
+	BusinessRejects          int64          `json:"businessRejects"`
+	UnplannedTransportErrors int64          `json:"unplannedTransportErrors"`
+	QueueDepthP95            float64        `json:"queueDepthP95"`
+	TotalLatency             LatencySummary `json:"totalLatencyUs"`
+	QueueLatency             LatencySummary `json:"queueLatencyUs"`
+	PolicyLatency            LatencySummary `json:"policyLatencyUs"`
+	LockWaitLatency          LatencySummary `json:"lockWaitLatencyUs"`
+	CommitLatency            LatencySummary `json:"commitLatencyUs"`
+	SDKLatency               LatencySummary `json:"sdkLatencyUs"`
+	ReadbackLatency          LatencySummary `json:"readbackLatencyUs"`
+	CPUSec                   float64        `json:"cpuSec"`
+	WallSec                  float64        `json:"wallSec"`
+	CPUCores                 float64        `json:"cpuCores"`
+	MaxRSSBytes              int64          `json:"maxRssBytes"`
+	Layers                   LayerProfile   `json:"layers"`
+	ReproCommand             string         `json:"reproCommand"`
+}
+
+type MicroResult struct {
+	Name       string         `json:"name"`
+	Iterations int            `json:"iterations"`
+	WallMs     float64        `json:"wallMs"`
+	OpsPerSec  float64        `json:"opsPerSec"`
+	Latency    LatencySummary `json:"latencyUs"`
+	Note       string         `json:"note"`
+}
+
+type FullPlanSummary struct {
+	Cells                 int     `json:"cells"`
+	SecondsPerCell        int     `json:"secondsPerCell"`
+	TotalEstimatedSeconds int     `json:"totalEstimatedSeconds"`
+	TotalEstimatedHours   float64 `json:"totalEstimatedHours"`
+	Formula               string  `json:"formula"`
+}
+
+type Report struct {
+	Schema      string          `json:"schema"`
+	Mode        string          `json:"mode"` // "smoke" | "plan" | "full"
+	HarnessKind string          `json:"harnessKind"`
+	Env         EnvLock         `json:"env"`
+	Targets     FrozenTargets   `json:"frozenTargets"`
+	FullPlan    FullPlanSummary `json:"fullMatrixPlan"`
+	Cells       []CellResult    `json:"cells"`
+	Micro       []MicroResult   `json:"microBenchmarks"`
+	Warnings    []string        `json:"warnings"`
+	Disclaimer  string          `json:"disclaimer"`
+}
+
+type Options struct {
+	Mode      string // "smoke" | "plan" | "full"
+	SourceSHA string
+	DirtyTree bool
+	// Allow overrides in unit tests.
+	Warmup  time.Duration
+	Measure time.Duration
+	Rate    int
+	Clients int
+}
+
+func ModeLayers(mode string) LayerProfile {
+	switch mode {
+	case "noop_driver":
+		return LayerProfile{Enabled: []string{"load_driver"}, Omitted: []string{"json_wire", "policy", "claim_lock", "durable_journal", "readback_verify"}}
+	case "direct_fixture":
+		return LayerProfile{Enabled: []string{"target_fixture_write"}, Omitted: []string{"json_wire", "policy", "claim_lock", "durable_journal", "readback_verify"}}
+	case "pass_through":
+		return LayerProfile{Enabled: []string{"json_wire_roundtrip", "target_fixture_write"}, Omitted: []string{"policy", "claim_lock", "durable_journal", "readback_verify"}}
+	case "policy_only":
+		return LayerProfile{Enabled: []string{"json_wire_roundtrip", "policy_eval", "target_fixture_write"}, Omitted: []string{"claim_lock", "durable_journal", "readback_verify"}}
+	case "claim_audit":
+		return LayerProfile{Enabled: []string{"json_wire_roundtrip", "policy_eval", "claim_lock", "durable_journal_append", "target_fixture_write"}, Omitted: []string{"readback_verify"}}
+	default:
+		return LayerProfile{Enabled: []string{"json_wire_roundtrip", "policy_eval", "claim_lock", "durable_journal_append", "target_fixture_write", "readback_verify"}, Omitted: []string{}}
+	}
+}
+
+func PlanFullMatrix() FullPlanSummary {
+	cells := len(Modes) * len(FullPayloads) * len(FullClients) * len(FullRates) * FullRepeats
+	secPer := FullWarmupSec + FullMeasureSec
+	total := cells * secPer
+	return FullPlanSummary{
+		Cells:                 cells,
+		SecondsPerCell:        secPer,
+		TotalEstimatedSeconds: total,
+		TotalEstimatedHours:   math.Round((float64(total)/3600.0)*100) / 100,
+		Formula:               fmt.Sprintf("%d modes x %d payloads x %d clients x %d rates x %d repeats x (%ds warmup + %ds measure)", len(Modes), len(FullPayloads), len(FullClients), len(FullRates), FullRepeats, FullWarmupSec, FullMeasureSec),
+	}
+}
+
+func summarizeUs(samples []float64) LatencySummary {
+	n := len(samples)
+	if n == 0 {
+		return LatencySummary{Samples: 0, Confidence: "descriptive"}
+	}
+	cp := slices.Clone(samples)
+	slices.Sort(cp)
+	pct := func(q float64) float64 {
+		idx := int(math.Ceil(q*float64(n))) - 1
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= n {
+			idx = n - 1
+		}
+		return math.Round(cp[idx]*100) / 100
+	}
+	conf := "descriptive"
+	if n >= DescriptiveThreshold {
+		conf = "stable_candidate"
+	}
+	return LatencySummary{
+		Samples:    n,
+		MinUs:      math.Round(cp[0]*100) / 100,
+		P50Us:      pct(0.50),
+		P95Us:      pct(0.95),
+		P99Us:      pct(0.99),
+		MaxUs:      math.Round(cp[n-1]*100) / 100,
+		Confidence: conf,
+	}
+}
+
+func readRusage() (cpuSec float64, maxRSSBytes int64) {
+	var ru syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
+		return 0, 0
+	}
+	cpuSec = float64(ru.Utime.Sec) + float64(ru.Utime.Usec)/1e6 + float64(ru.Stime.Sec) + float64(ru.Stime.Usec)/1e6
+	rss := int64(ru.Maxrss)
+	if runtime.GOOS == "linux" {
+		rss *= 1024 // Linux reports KiB; Darwin reports bytes.
+	}
+	return cpuSec, rss
+}
+
+type taskJob struct {
+	id         int64
+	enqueuedAt time.Time
+}
+
+type timingSample struct {
+	queueUs    float64
+	policyUs   float64
+	lockWaitUs float64
+	commitUs   float64
+	sdkUs      float64
+	readbackUs float64
+	totalUs    float64
+	durableEv  int64
+}
+
+func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
+	if spec.QueueCap <= 0 {
+		spec.QueueCap = max(spec.Clients*4, 64)
+	}
+	if spec.RateOpsSec <= 0 {
+		spec.RateOpsSec = 25
+	}
+	if spec.Clients <= 0 {
+		spec.Clients = 1
+	}
+	body := strings.Repeat("a", spec.PayloadB)
+	contract := verify.Contract{
+		Version: 7,
+		Approval: verify.Approval{
+			Operation: "demo-op", Ticket: "T-42", Visibility: "internal", Body: body, Count: 1, ForbidOtherChanges: true,
+		},
+	}
+	var (
+		claimMu sync.Mutex
+		claimed = make(map[int64]bool)
+		jMu     sync.Mutex
+		jf      *os.File
+	)
+	if spec.Mode == "claim_audit" || spec.Mode == "full_verification" {
+		f, err := os.OpenFile(journalPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err == nil {
+			jf = f
+			defer jf.Close()
+		}
+	}
+
+	polRev := pol.Simulate().Revision
+	execOne := func(id int64, enqueueAt time.Time) (timingSample, bool, bool) {
+		start := time.Now()
+		ts := timingSample{queueUs: float64(start.Sub(enqueueAt).Nanoseconds()) / 1e3}
+		if spec.Mode == "noop_driver" {
+			ts.totalUs = float64(time.Since(enqueueAt).Nanoseconds()) / 1e3
+			return ts, true, false
+		}
+		// Wire JSON roundtrip for proxy modes.
+		if spec.Mode != "direct_fixture" {
+			t0 := time.Now()
+			req := map[string]any{"opId": id, "ticket": "T-42", "visibility": "internal", "body": body}
+			b, err := json.Marshal(req)
+			if err != nil {
+				return ts, false, true
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(b, &decoded); err != nil {
+				return ts, false, true
+			}
+			ts.sdkUs = float64(time.Since(t0).Nanoseconds()) / 1e3
+		}
+		// Policy evaluation.
+		if spec.Mode == "policy_only" || spec.Mode == "claim_audit" || spec.Mode == "full_verification" {
+			t0 := time.Now()
+			d := pol.Evaluate(polRev, policy.Input{Action: policy.Write, Role: "assistant", Target: "T-42", Visibility: "internal"})
+			ts.policyUs = float64(time.Since(t0).Nanoseconds()) / 1e3
+			if d.Effect == policy.Deny {
+				return ts, false, false
+			}
+		}
+		// Single-claim lock + durable journal append.
+		if spec.Mode == "claim_audit" || spec.Mode == "full_verification" {
+			t0 := time.Now()
+			claimMu.Lock()
+			dup := claimed[id]
+			if !dup {
+				claimed[id] = true
+			}
+			claimMu.Unlock()
+			ts.lockWaitUs = float64(time.Since(t0).Nanoseconds()) / 1e3
+			if dup {
+				return ts, false, false
+			}
+			t1 := time.Now()
+			if jf != nil {
+				line := fmt.Sprintf("{\"op\":%d,\"ev\":\"claim.committed\",\"bytes\":%d}\n", id, spec.PayloadB)
+				jMu.Lock()
+				_, werr := jf.WriteString(line)
+				jMu.Unlock()
+				if werr != nil {
+					return ts, false, true
+				}
+				ts.durableEv = 1
+			}
+			ts.commitUs = float64(time.Since(t1).Nanoseconds()) / 1e3
+		}
+		// Read-only closed verification pass.
+		if spec.Mode == "full_verification" {
+			t0 := time.Now()
+			in := verify.Input{
+				Schema:        verify.Schema,
+				Authorization: contract.Approval,
+				Baseline:      verify.Baseline{Version: 7},
+				Observation: verify.Observation{
+					Source: "target.restricted_view", Scope: []string{"notes", "ticket.status"},
+					Closed: true, Complete: true, Attribution: "target_stamped_operation",
+					RecordCount: 1, Missing: []string{},
+					Changes: []verify.Change{{
+						ID: "c1", Operation: "demo-op", Kind: "note.created",
+						NoteID: fmt.Sprintf("n%d", id), Ticket: "T-42", Body: body, Visibility: "internal",
+					}},
+				},
+			}
+			raw, err := json.Marshal(in)
+			if err != nil {
+				return ts, false, true
+			}
+			decIn, err := verify.Decode(bytes.NewReader(raw))
+			if err != nil {
+				return ts, false, true
+			}
+			res, err := contract.Evaluate(decIn)
+			ts.readbackUs = float64(time.Since(t0).Nanoseconds()) / 1e3
+			if err != nil || res.Verdict != verify.Confirmed {
+				return ts, false, true
+			}
+			if jf != nil {
+				jMu.Lock()
+				_, werr := jf.WriteString(fmt.Sprintf("{\"op\":%d,\"ev\":\"verdict.CONFIRMED\"}\n", id))
+				jMu.Unlock()
+				if werr == nil {
+					ts.durableEv++
+				}
+			}
+		}
+		ts.totalUs = float64(time.Since(enqueueAt).Nanoseconds()) / 1e3
+		return ts, true, false
+	}
+
+	// Warmup phase (unmeasured unless spec.Cold).
+	if !spec.Cold && spec.Warmup > 0 {
+		wEnd := time.Now().Add(spec.Warmup)
+		var wid int64
+		for time.Now().Before(wEnd) {
+			wid--
+			_, _, _ = execOne(wid, time.Now())
+		}
+	}
+
+	// Measured fixed-arrival phase (open-loop, bounded queue).
+	var (
+		offered, started, completed, dropped, missed, bizReject, transErr, durableEv atomic.Int64
+		mu                                                                           sync.Mutex
+		samples                                                                      []timingSample
+		qDepths                                                                      []float64
+	)
+	jobs := make(chan taskJob, spec.QueueCap)
+	var wg sync.WaitGroup
+	for range spec.Clients {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range jobs {
+				started.Add(1)
+				ts, ok, tErr := execOne(j.id, j.enqueuedAt)
+				if tErr {
+					transErr.Add(1)
+				} else if !ok {
+					bizReject.Add(1)
+				} else {
+					completed.Add(1)
+					durableEv.Add(ts.durableEv)
+					mu.Lock()
+					samples = append(samples, ts)
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+
+	cpu0, _ := readRusage()
+	wallStart := time.Now()
+	interval := time.Second / time.Duration(spec.RateOpsSec)
+	deadline := wallStart.Add(spec.Measure)
+	nextAt := wallStart
+	var seq int64
+	for !nextAt.After(deadline) {
+		now := time.Now()
+		if sleep := nextAt.Sub(now); sleep > 0 {
+			time.Sleep(sleep)
+		} else if -sleep > interval*2 {
+			// Load generator fell behind schedule; record explicitly as missed arrival.
+			offered.Add(1)
+			missed.Add(1)
+			nextAt = nextAt.Add(interval)
+			continue
+		}
+		seq++
+		offered.Add(1)
+		qDepths = append(qDepths, float64(len(jobs)))
+		select {
+		case jobs <- taskJob{id: seq, enqueuedAt: time.Now()}:
+		default:
+			dropped.Add(1)
+		}
+		nextAt = nextAt.Add(interval)
+	}
+	close(jobs)
+	wg.Wait()
+	wallSec := time.Since(wallStart).Seconds()
+	cpu1, rss1 := readRusage()
+	if wallSec <= 0 {
+		wallSec = 1e-9
+	}
+
+	tot := make([]float64, 0, len(samples))
+	que := make([]float64, 0, len(samples))
+	polL := make([]float64, 0, len(samples))
+	lck := make([]float64, 0, len(samples))
+	com := make([]float64, 0, len(samples))
+	sdk := make([]float64, 0, len(samples))
+	rdb := make([]float64, 0, len(samples))
+	for _, s := range samples {
+		tot = append(tot, s.totalUs)
+		que = append(que, s.queueUs)
+		polL = append(polL, s.policyUs)
+		lck = append(lck, s.lockWaitUs)
+		com = append(com, s.commitUs)
+		sdk = append(sdk, s.sdkUs)
+		rdb = append(rdb, s.readbackUs)
+	}
+	qSummary := summarizeUs(qDepths)
+	cpuDiff := math.Max(0, cpu1-cpu0)
+
+	return CellResult{
+		Mode: spec.Mode, PayloadB: spec.PayloadB, Clients: spec.Clients, RateOpsSec: spec.RateOpsSec,
+		Repeat: spec.Repeat, Cold: spec.Cold, Anchor: spec.Anchor,
+		WarmupMs: spec.Warmup.Milliseconds(), MeasureMs: spec.Measure.Milliseconds(), QueueCap: spec.QueueCap,
+		Offered: offered.Load(), Started: started.Load(), Completed: completed.Load(),
+		DistinctSuccessOpsPerSec: math.Round((float64(completed.Load())/wallSec)*100) / 100,
+		DurableEventsPerSec:      math.Round((float64(durableEv.Load())/wallSec)*100) / 100,
+		MissedArrivals:           missed.Load(), DroppedOrRejected: dropped.Load(),
+		Timeouts: 0, BusinessRejects: bizReject.Load(), UnplannedTransportErrors: transErr.Load(),
+		QueueDepthP95:   qSummary.P95Us,
+		TotalLatency:    summarizeUs(tot),
+		QueueLatency:    summarizeUs(que),
+		PolicyLatency:   summarizeUs(polL),
+		LockWaitLatency: summarizeUs(lck),
+		CommitLatency:   summarizeUs(com),
+		SDKLatency:      summarizeUs(sdk),
+		ReadbackLatency: summarizeUs(rdb),
+		CPUSec:          math.Round(cpuDiff*10000) / 10000,
+		WallSec:         math.Round(wallSec*10000) / 10000,
+		CPUCores:        math.Round((cpuDiff/wallSec)*1000) / 1000,
+		MaxRSSBytes:     rss1,
+		Layers:          ModeLayers(spec.Mode),
+		ReproCommand:    fmt.Sprintf("bin/ww perf --mode smoke --out-dir artifacts/perf # cell=%s payload=%dB clients=%d rate=%d/s r=%d", spec.Mode, spec.PayloadB, spec.Clients, spec.RateOpsSec, spec.Repeat),
+	}
+}
+
+func runMicros(pol *policy.Policy, tmpDir string) []MicroResult {
+	const iters = 2000
+	polRev := pol.Simulate().Revision
+	polTimes := make([]float64, 0, iters)
+	tStart := time.Now()
+	for range iters {
+		t0 := time.Now()
+		_ = pol.Evaluate(polRev, policy.Input{Action: policy.Write, Role: "assistant", Target: "T-42", Visibility: "internal"})
+		polTimes = append(polTimes, float64(time.Since(t0).Nanoseconds())/1e3)
+	}
+	polWall := time.Since(tStart).Seconds()
+
+	jTimes := make([]float64, 0, 200)
+	jf, err := os.CreateTemp(tmpDir, "micro-journal-*.jsonl")
+	var jWall float64
+	if err == nil {
+		line := []byte(`{"op":1,"ev":"claim.committed","ticket":"T-42"}` + "\n")
+		jStart := time.Now()
+		for range 200 {
+			t0 := time.Now()
+			_, _ = jf.Write(line)
+			_ = jf.Sync()
+			jTimes = append(jTimes, float64(time.Since(t0).Nanoseconds())/1e3)
+		}
+		jWall = time.Since(jStart).Seconds()
+		_ = jf.Close()
+	}
+	return []MicroResult{
+		{
+			Name: "policy_eval", Iterations: iters, WallMs: math.Round(polWall*100000) / 100,
+			OpsPerSec: math.Round(float64(iters)/math.Max(polWall, 1e-9)*100) / 100,
+			Latency:   summarizeUs(polTimes),
+			Note:      "Standalone in-memory default policy lookup",
+		},
+		{
+			Name: "journal_append_fsync", Iterations: len(jTimes), WallMs: math.Round(jWall*100000) / 100,
+			OpsPerSec: math.Round(float64(len(jTimes))/math.Max(jWall, 1e-9)*100) / 100,
+			Latency:   summarizeUs(jTimes),
+			Note:      "Sequential JSONL append + fsync on local filesystem (NOT PostgreSQL WAL)",
+		},
+	}
+}
+
+func Run(opts Options) (Report, error) {
+	if opts.Mode == "" {
+		opts.Mode = "smoke"
+	}
+	pol, err := policy.Default()
+	if err != nil {
+		return Report{}, err
+	}
+	sha := opts.SourceSHA
+	if sha == "" {
+		sha = "unknown"
+	}
+	rep := Report{
+		Schema:      ReportSchema,
+		Mode:        opts.Mode,
+		HarnessKind: "in_process_synthetic_fixture",
+		Env: EnvLock{
+			GoVersion: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH, NumCPU: runtime.NumCPU(),
+			SourceSHA: sha, DirtyTree: opts.DirtyTree,
+			PowerAndLoad:   "N/A (not automatically sampled)",
+			PostgresConfig: "N/A (in-process synthetic harness; PostgreSQL 17 runs separately in db-isolated/db-smoke)",
+			DBContainerRSS: "N/A (no DB container in offline synthetic perf harness)",
+			EventToUI:      "N/A (no UI attached)",
+		},
+		Targets: FrozenTargets{
+			LocalClaimP95Ms:             25.0,
+			UnplannedTransportErrorRate: 0.01,
+			TargetOnly:                  true,
+			Note:                        "Frozen targets set prior to measurement, NOT prefilled results.",
+		},
+		FullPlan: PlanFullMatrix(),
+		Warnings: []string{
+			"Do NOT subtract two p95 latencies to estimate single-layer cost.",
+			"Any p99 with samples < 10000 is explicitly labeled descriptive.",
+		},
+		Disclaimer: "Smoke mode measures an in-process synthetic fixture (NOT real PostgreSQL 17 WAL/network or the 5.6h full Cartesian grid). Do not compare CI latency with local hardware speed.",
+	}
+	if opts.Mode == "plan" {
+		return rep, nil
+	}
+
+	tmpDir, err := os.MkdirTemp("", "ww23-perf-*")
+	if err != nil {
+		return Report{}, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	var specs []CellSpec
+	if opts.Mode == "smoke" {
+		warm, meas := 60*time.Millisecond, 250*time.Millisecond
+		if opts.Warmup > 0 {
+			warm = opts.Warmup
+		}
+		if opts.Measure > 0 {
+			meas = opts.Measure
+		}
+		rate, clients := 25, 8
+		if opts.Rate > 0 {
+			rate = opts.Rate
+		}
+		if opts.Clients > 0 {
+			clients = opts.Clients
+		}
+		// Control + cold anchor + interleaved 5 modes + 512B full_verification + ending anchor drift check.
+		specs = append(specs, CellSpec{Mode: "noop_driver", PayloadB: 256, Clients: clients, RateOpsSec: rate, Repeat: 1, Warmup: warm, Measure: meas})
+		specs = append(specs, CellSpec{Mode: "direct_fixture", PayloadB: 256, Clients: clients, RateOpsSec: rate, Repeat: 1, Cold: true, Anchor: true, Warmup: 0, Measure: meas})
+		for r := 1; r <= 2; r++ {
+			order := Modes
+			if r == 2 {
+				order = slices.Clone(Modes)
+				slices.Reverse(order)
+			}
+			for _, m := range order {
+				specs = append(specs, CellSpec{Mode: m, PayloadB: 256, Clients: clients, RateOpsSec: rate, Repeat: r, Warmup: warm, Measure: meas})
+			}
+		}
+		specs = append(specs, CellSpec{Mode: "full_verification", PayloadB: 512, Clients: clients, RateOpsSec: rate, Repeat: 1, Warmup: warm, Measure: meas})
+		specs = append(specs, CellSpec{Mode: "direct_fixture", PayloadB: 256, Clients: clients, RateOpsSec: rate, Repeat: 2, Anchor: true, Warmup: warm, Measure: meas})
+	} else {
+		// Full 8.5 matrix (explicit opt-in; ~5.6 hours wall time).
+		for _, payload := range FullPayloads {
+			for _, clients := range FullClients {
+				for _, rate := range FullRates {
+					for r := 1; r <= FullRepeats; r++ {
+						for _, m := range Modes {
+							specs = append(specs, CellSpec{
+								Mode: m, PayloadB: payload, Clients: clients, RateOpsSec: rate, Repeat: r,
+								Warmup: FullWarmupSec * time.Second, Measure: FullMeasureSec * time.Second,
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for i, sp := range specs {
+		jPath := filepath.Join(tmpDir, fmt.Sprintf("journal-%d.jsonl", i))
+		rep.Cells = append(rep.Cells, RunCell(sp, pol, jPath))
+	}
+	rep.Micro = runMicros(pol, tmpDir)
+	return rep, nil
+}
+
+func WriteReport(outDir string, rep Report) error {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	jb, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	jb = append(jb, '\n')
+	if err := os.WriteFile(filepath.Join(outDir, "report.json"), jb, 0o644); err != nil {
+		return err
+	}
+
+	var csvBuf bytes.Buffer
+	w := csv.NewWriter(&csvBuf)
+	_ = w.Write([]string{"mode", "payload_b", "clients", "rate_ops_s", "repeat", "cold", "anchor", "offered", "started", "completed", "missed", "dropped", "biz_rejects", "transport_errors", "success_ops_s", "durable_ev_s", "total_p50_us", "total_p95_us", "total_p99_us", "confidence", "cpu_cores"})
+	for _, c := range rep.Cells {
+		_ = w.Write([]string{
+			c.Mode, fmt.Sprintf("%d", c.PayloadB), fmt.Sprintf("%d", c.Clients), fmt.Sprintf("%d", c.RateOpsSec),
+			fmt.Sprintf("%d", c.Repeat), fmt.Sprintf("%v", c.Cold), fmt.Sprintf("%v", c.Anchor),
+			fmt.Sprintf("%d", c.Offered), fmt.Sprintf("%d", c.Started), fmt.Sprintf("%d", c.Completed),
+			fmt.Sprintf("%d", c.MissedArrivals), fmt.Sprintf("%d", c.DroppedOrRejected),
+			fmt.Sprintf("%d", c.BusinessRejects), fmt.Sprintf("%d", c.UnplannedTransportErrors),
+			fmt.Sprintf("%.2f", c.DistinctSuccessOpsPerSec), fmt.Sprintf("%.2f", c.DurableEventsPerSec),
+			fmt.Sprintf("%.2f", c.TotalLatency.P50Us), fmt.Sprintf("%.2f", c.TotalLatency.P95Us), fmt.Sprintf("%.2f", c.TotalLatency.P99Us),
+			c.TotalLatency.Confidence, fmt.Sprintf("%.3f", c.CPUCores),
+		})
+	}
+	w.Flush()
+	if err := os.WriteFile(filepath.Join(outDir, "cells.csv"), csvBuf.Bytes(), 0o644); err != nil {
+		return err
+	}
+
+	var md strings.Builder
+	md.WriteString("## WriteWitness WW-23 Latency & Saturation Benchmark\n\n")
+	fmt.Fprintf(&md, "- **Mode:** `%s` · **Harness:** `%s` · **Env:** `%s/%s`, `%d` CPUs, `%s`, SHA `%s` (dirty=%v)\n",
+		rep.Mode, rep.HarnessKind, rep.Env.OS, rep.Env.Arch, rep.Env.NumCPU, rep.Env.GoVersion, rep.Env.SourceSHA, rep.Env.DirtyTree)
+	fmt.Fprintf(&md, "- **Frozen targets (NOT results):** local claim p95 < %.1f ms, unplanned transport error < %.2f%%\n",
+		rep.Targets.LocalClaimP95Ms, rep.Targets.UnplannedTransportErrorRate*100)
+	fmt.Fprintf(&md, "- **Full 8.5 matrix plan:** `%d` cells (`%s` ≈ %.2f hours)\n\n",
+		rep.FullPlan.Cells, rep.FullPlan.Formula, rep.FullPlan.TotalEstimatedHours)
+	if len(rep.Cells) > 0 {
+		md.WriteString("| Mode | Payload | Clients | Rate | Rep | Offered | Completed | Missed | Dropped | Errors | Success/s | p50 µs | p95 µs | p99 µs (conf) |\n")
+		md.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n")
+		for _, c := range rep.Cells {
+			tag := c.Mode
+			if c.Cold {
+				tag += " (cold)"
+			} else if c.Anchor {
+				tag += " (anchor)"
+			}
+			fmt.Fprintf(&md, "| %s | %dB | %d | %d | %d | %d | %d | %d | %d | %d | %.2f | %.2f | %.2f | %.2f (`%s`, n=%d) |\n",
+				tag, c.PayloadB, c.Clients, c.RateOpsSec, c.Repeat, c.Offered, c.Completed, c.MissedArrivals, c.DroppedOrRejected, c.UnplannedTransportErrors,
+				c.DistinctSuccessOpsPerSec, c.TotalLatency.P50Us, c.TotalLatency.P95Us, c.TotalLatency.P99Us, c.TotalLatency.Confidence, c.TotalLatency.Samples)
+		}
+		md.WriteByte('\n')
+	}
+	if len(rep.Micro) > 0 {
+		md.WriteString("### Standalone micro-benchmarks\n\n| Name | Iters | Ops/s | p50 µs | p95 µs | p99 µs (conf) | Note |\n|---|---:|---:|---:|---:|---|---|\n")
+		for _, m := range rep.Micro {
+			fmt.Fprintf(&md, "| %s | %d | %.2f | %.2f | %.2f | %.2f (`%s`) | %s |\n",
+				m.Name, m.Iterations, m.OpsPerSec, m.Latency.P50Us, m.Latency.P95Us, m.Latency.P99Us, m.Latency.Confidence, m.Note)
+		}
+		md.WriteByte('\n')
+	}
+	md.WriteString(rep.Disclaimer + "\n")
+	return os.WriteFile(filepath.Join(outDir, "summary.md"), []byte(md.String()), 0o644)
+}

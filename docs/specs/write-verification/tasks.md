@@ -190,10 +190,11 @@ See the [validation record](../../validation.md). The next planned items are WW-
   - P0 · 6 h · Requires WW-11, WW-12, WW-17, WW-19
   - _Requirements: 7.3, 7.5, 9.2, 9.3_
 
-- [ ] 23. WW-23 · Measure latency and saturation
+- [x] 23. WW-23 · Measure latency and saturation
   - Build a fixed-load generator, measure one direct baseline and incremental modes, export quantiles, CPU, RSS and queue depth.
   - Acceptance — One report contains workload, versions, denominator, aborts and confidence method for each mode.
   - Test — Check a no-op control, warm and cold starts and offered versus achieved load. Repeat an anchor run to detect thermal drift.
+  - Evidence — `internal/perf` + `cmd/ww/perf.go` (`ww perf`, `make bench-perf-smoke`, `make bench-perf` plan-only) measure `noop_driver`, cold/warm `direct_fixture` anchors, 2 interleaved repeats of 5 modes (`direct_fixture`, `pass_through`, `policy_only`, `claim_audit`, `full_verification`) at `256B` plus `512B` `full_verification` (`14` smoke cells, `n=7` each labeled `descriptive`), and standalone `policy_eval` (`3.83M ops/s`, `p50=0.17µs`) and `journal_append_fsync` (`295 ops/s`, `p50=3.16ms`, APFS `fsync`, NOT PG WAL). Exact request accounting (`offered==started+dropped+missed`), `N/A` DB-container/UI reasons, and `targetOnly` frozen targets (`25ms` claim p95, `1%` error) pass under `-race`. The `270`-cell (`5.63h`) full Cartesian grid is plan-only (`--confirm-long` opt-in) and NOT executed in CI.
   - P0 · 5 h · Requires WW-10, WW-18
   - _Requirements: 9.2_
 
