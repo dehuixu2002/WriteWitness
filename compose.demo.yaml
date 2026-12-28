@@ -1,0 +1,74 @@
+# Dedicated Compose stack for WW-18 six-minute reproducible demo.
+# Leaves compose.yaml untouched. PostgreSQL stays strictly internal with zero
+# host ports; only the loopback HTTP server binds 127.0.0.1:${WW_DEMO_PORT}.
+services:
+  postgres:
+    image: postgres:17
+    labels:
+      com.writewitness.demo: "true"
+      com.writewitness.project: "${WW_DEMO_PROJECT:?set WW_DEMO_PROJECT}"
+    environment:
+      POSTGRES_USER: ww_owner
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+      POSTGRES_PASSWORD: ${WW_DB_PASSWORD:?set WW_DB_PASSWORD}
+    volumes:
+      - ww_demo_pg:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./db/sql:/docker-entrypoint-initdb.d/sql:ro
+      - ./db:/ww:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" pg_isready -h 127.0.0.1 -U ww_owner -d ww_ticket"]
+      timeout: 3s
+      interval: 2s
+      retries: 40
+    networks:
+      - ww_demo_net
+
+  demo:
+    image: postgres:17
+    user: "${WW_DEMO_UID:-1000}:${WW_DEMO_GID:-1000}"
+    labels:
+      com.writewitness.demo: "true"
+      com.writewitness.project: "${WW_DEMO_PROJECT:?set WW_DEMO_PROJECT}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - "${WW_DEMO_ENV_FILE:?set WW_DEMO_ENV_FILE}"
+    environment:
+      WW_DEMO_DB_HOST: postgres
+      WW_DEMO_DB_PORT: "5432"
+      WW_DEMO_LISTEN: ":18080"
+      WW_DEMO_PUBLIC_ORIGIN: "http://127.0.0.1:${WW_DEMO_PORT:-18080}"
+      WW_DEMO_ALLOWED_HOST: "127.0.0.1:${WW_DEMO_PORT:-18080}"
+      WW_DEMO_WEB_DIR: /web
+      WW_DEMO_STATE_DIR: /state
+    entrypoint: ["/app/ww", "demo-serve"]
+    ports:
+      - "127.0.0.1:${WW_DEMO_PORT:-18080}:18080"
+    volumes:
+      - "${WW_DEMO_BIN:?set WW_DEMO_BIN}:/app/ww:ro"
+      - ./web/dist:/web/dist:ro
+      - ./web/dist-operator:/web/dist-operator:ro
+      - ./web/dist-timeline:/web/dist-timeline:ro
+      - "${WW_DEMO_STATE_DIR_HOST:?set WW_DEMO_STATE_DIR_HOST}:/state"
+    healthcheck:
+      test: ["CMD", "/app/ww", "demo-health"]
+      timeout: 3s
+      interval: 2s
+      retries: 30
+    networks:
+      - ww_demo_net
+
+volumes:
+  ww_demo_pg:
+    labels:
+      com.writewitness.demo: "true"
+      com.writewitness.project: "${WW_DEMO_PROJECT:?set WW_DEMO_PROJECT}"
+
+networks:
+  ww_demo_net:
+    labels:
+      com.writewitness.demo: "true"
+      com.writewitness.project: "${WW_DEMO_PROJECT:?set WW_DEMO_PROJECT}"

@@ -14,6 +14,9 @@ Open the **WriteWitness** folder in your editor. The included `WriteWitness.code
 |---|---|
 | `make walkthrough` | Run 16 scripted review and write scenarios on disposable PostgreSQL. Save `artifacts/walkthrough.json` and redacted snapshots in `artifacts/history/`. |
 | `bin/ww replay < artifacts/history/public.json` | Rebuild a recorded conflict offline after `make walkthrough`. |
+| `make demo-lab` | Start the WW-18 six-minute loopback demo on a labeled Compose project (no host port `5432`, zero external model calls). See [demo script](docs/demo.md). |
+| `make demo-lab-stop` | Stop the WW-18 demo while preserving its PostgreSQL volume (`mode: resumed` on next start). |
+| `make demo-lab-reset` | Verify ownership labels and delete only the WW-18 demo project, volume, and `.local/demo-lab/<project>/`. |
 | `make demo` | Build the CLI and refresh `web/src/report.json` from nine scenarios. |
 | `bin/ww check < bench/visibility/inputs/input-04.json` | Print a JSON verdict with reason `wrong_visibility`. |
 | `bin/ww mutate` | Run the 28-case blinded verifier mutation suite and print the `ww.mutation-suite.v2` JSON report (`0` pass, `1` fail, `2` invalid). |
@@ -84,7 +87,7 @@ Each change follows three steps. Define the expected behavior, document the desi
 
 1. [Requirements](docs/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
 2. [Design](docs/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
-3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-17 are complete. Next is **WW-18**, which packages the six-minute reproducible demo.
+3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-18 are complete (with real Chromium rendering remaining blocked by host macOS permissions). Next is **WW-19**, which produces versioned PR regression reports.
 
 The [validation record](docs/validation.md) distinguishes tested behavior and planned work. [Original estimates](docs/backlog.csv) and [evaluation protocol](docs/evaluation.md) are planning references. The task checkboxes are authoritative for implementation progress.
 
@@ -100,6 +103,6 @@ The [validation record](docs/validation.md) distinguishes tested behavior and pl
 - `internal/verify` evaluates only the normalized contract. Supply evidence on stdin. The checker never opens the answer key.
 - `internal/lab` negotiates two real MCP stdio links with a synthetic target. The harness collects a redacted summary of each winning call. Test-only facts are joined after the decision. A shared OS identity and trusted fixture limit the isolation claim.
 - `web` contains three separate single-file builds: the read-only snapshot viewer (`web/dist/index.html`, no session/write API code), the same-origin operator console (`web/dist-operator/operator.html`, backed by `internal/operatorapi`), and the offline searchable evidence timeline (`web/dist-timeline/timeline.html`, local `ww.journal.v1` replay with virtualized rendering and read-only recheck). `db` contains the storage boundary. An integration test feeds projected rows to `ww check`. The nine-case web report uses the in-memory fixture.
-- The PostgreSQL walkthrough records an initial observation for each claim. A separate [restart test](db/README.md#recovery-in-a-disposable-cluster) kills the gateway on both sides of a target write. Fresh CLI processes read the saved window up to three times. An unresolved operation keeps its spent grant even after reviewer acknowledgement. Bounded SSE streaming (`GET /api/v1/runs/{run}/events`), atomic group-bounded backfill, and snapshot-convergent client recovery shipped in WW-15 (verified over real TCP via `web/test/operator-live.test.mjs` against PostgreSQL 17); WW-16 added the offline evidence timeline; WW-17 added the 28-case verifier mutation suite (`ww mutate`); real Chromium rendering and the six-minute demo package (WW-18) remain open work.
+- The PostgreSQL walkthrough records an initial observation for each claim. A separate [restart test](db/README.md#recovery-in-a-disposable-cluster) kills the gateway on both sides of a target write. Fresh CLI processes read the saved window up to three times. An unresolved operation keeps its spent grant even after reviewer acknowledgement. Bounded SSE streaming (`GET /api/v1/runs/{run}/events`), atomic group-bounded backfill, and snapshot-convergent client recovery shipped in WW-15 (verified over real TCP via `web/test/operator-live.test.mjs` against PostgreSQL 17); WW-16 added the offline evidence timeline; WW-17 added the 28-case verifier mutation suite (`ww mutate`); WW-18 packaged the six-minute loopback demo (`make demo-lab`, [docs/demo.md](docs/demo.md)); real Chromium rendering remains blocked on macOS `DevToolsActivePort` permissions and has not been substituted with `jsdom` claims.
 
 No project command connects to a live MCP target or submits user data to a model. The generated report and fixtures contain synthetic data only.

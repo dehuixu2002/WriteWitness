@@ -268,7 +268,22 @@ Real Chromium scroll/layout profiling and screen-reader speech output remain unt
 | `skip-visibility` | mutant | `killed` | 28/28 | 23/28 | 22/28 | 4 | 1 | yes |
 | `skip-restoration` | mutant | `killed` | 28/28 | 27/28 | 27/28 | 1 | 0 | yes |
 
-All 11 malformed/incomplete/oracle-mismatch/unknown-role/nil-Run manifest probes, the all-erroring candidate probe (without leaking raw error text), and the invalid-verdict probe return `status: "invalid"` and `ok: false`; a surviving mutant returns `status: "fail"`.
+All 11 malformed/incomplete/oracle-mismatch/unknown-role/nil-Run manifest probes, the all-erroring candidate probe (without leaking raw error text), and the invalid-verdict probe return `status: "invalid"` and `ok: false`; a surviving mutant returns `status: "fail"`. WW-16 (`8a97203`) and WW-17 (`622f4e1`) merged to `main`, passing [branch CI #52367083661](https://github.com/dehuixu2002/WriteWitness/actions/runs/52367083661) (`2m33s`) and [main CI #52367578746](https://github.com/dehuixu2002/WriteWitness/actions/runs/52367578746) (`3m19s`).
+
+## WW-18 · Six-minute reproducible demo
+
+`compose.demo.yaml`, `cmd/ww/demo.go` (`demo-serve`, `demo-health`, `_demo_fixture`), `scripts/demo-lab.sh` (`make demo-lab`, `make demo-lab-stop`, `make demo-lab-reset`), `scripts/demo-lab-smoke.mjs`, and [docs/demo.md](demo.md) package the end-to-end synthetic demo without altering `compose.yaml` or publishing host port `5432`.
+
+| Check | Result | Notes |
+|---|---|---|
+| Port conflict & reset safety | pass | Occupied loopback port rejected cleanly; reset refused a dummy volume lacking `com.writewitness.demo=true` |
+| Fresh launch #1 (`scripts/demo-lab-smoke.mjs`) | pass (`7.61s`) | `mode: fresh`, zero host `5432` bindings (`NetworkSettings.Ports`), `0600` enrollment tokens with zero leaks in HTTP/exports/logs, `Host: evil.example` → `400`, `connect-src 'none'` on `/timeline.html` & `/report.html`, dual `ww_reviewer` (`review_a` approve `200`, stale `review_b` reject `412`), live dispatch once (`CONFIRMED`/`exact_change`, `calls:1`, `effects:1`), `6/6` `bin/ww replay`, `ww mutate` `pass` (`28` cases) |
+| Retained-volume restart | pass (`6.81s`) | Ordinary stop preserved volume; next `up` reported `mode: resumed` with identical operation IDs, streams, heads, `calls:1`, `effects:1`, and fresh working enrollment tokens. Caught and fixed an immediate post-recreate `ECONNRESET` by adding a host `127.0.0.1:$PORT/healthz` readiness probe in `scripts/demo-lab.sh` |
+| Fresh launch #2 | pass (`8.31s`) | Distinct operation/stream UUIDs, `mode: fresh`, `live: PENDING`, `5/5` case replay, clean scoped reset |
+| Clean separate-directory check | pass (`14s`) | Same macOS machine, clean temp dir from `git archive` + WW-18 files (zero `node_modules/`, `bin/`, `artifacts/`, `.local/`; reused cached `postgres:17` and host Go toolchain); `mode: fresh`, `5/5` `bin/ww replay`, clean reset |
+| Real Chromium verification | blocked | `chrome_devtools` MCP returned `EPERM: operation not permitted` reading `DevToolsActivePort` (macOS Files & Folders permission). Not substituted with `jsdom` or Node `fetch` |
+
+The 6-minute target is a walkthrough schedule and has not been timed end-to-end with a live human presenter yet.
 
 ## Reproduction
 

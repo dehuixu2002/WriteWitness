@@ -1,8 +1,8 @@
 # Implementation plan · Write verification
 
-The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-01/WW-02. WW-14 built the operator console (`web/dist-operator/operator.html`); WW-15 added the bounded SSE stream (`GET /api/v1/runs/{run}/events`); WW-16 added the standalone read-only evidence timeline (`web/dist-timeline/timeline.html`); WW-17 added the blinded verifier mutation suite (`internal/mutation`, `ww mutate`).
+The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-01/WW-02. WW-14 built the operator console (`web/dist-operator/operator.html`); WW-15 added the bounded SSE stream (`GET /api/v1/runs/{run}/events`); WW-16 added the standalone read-only evidence timeline (`web/dist-timeline/timeline.html`); WW-17 added the blinded verifier mutation suite (`internal/mutation`, `ww mutate`); WW-18 packaged the loopback six-minute demo (`make demo-lab`, `docs/demo.md`).
 
-See the [validation record](../../validation.md). The next feature is WW-18. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). The next feature is WW-19. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -147,10 +147,11 @@ See the [validation record](../../validation.md). The next feature is WW-18. WW-
   - P0 · 6 h · Requires WW-01, WW-12
   - _Requirements: 4.1, 4.3, 9.1_
 
-- [ ] 18. WW-18 · Package a six-minute demo
+- [x] 18. WW-18 · Package a six-minute demo
   - Wrap prerequisites, migrations and seed tasks in one launch target. Draft a short script, a reset procedure and a reviewer checklist.
   - Acceptance — A second environment can open the approval, see a hidden-field failure and inspect its cause without a key.
   - Test — Run two clean launches and a retained-volume restart. Keep any observed onboarding friction.
+  - Evidence — Dedicated `compose.demo.yaml` + `cmd/ww/demo.go` (`demo-serve`/`demo-health`/`_demo_fixture`) + `scripts/demo-lab.sh` (`make demo-lab`/`demo-lab-stop`/`demo-lab-reset`) + `docs/demo.md` + `scripts/demo-lab-smoke.mjs`. `compose.yaml` untouched; PostgreSQL 17 exposes zero host ports; HTTP binds `127.0.0.1:<port>` with `Host` checks, `connect-src 'none'` on offline bundles, `0600` enrollment tokens, and two distinct `ww_reviewer` logins. Smoke verified port-conflict rejection, foreign-volume label-guard refusal, fresh launch #1 (`7.6s`, live approval + stale `412` + `calls:1/effects:1` + `6/6` `bin/ww replay`), retained-volume restart (`6.8s`, `mode: resumed`, zero duplicate seeds/resends, fixed host `ECONNRESET` handoff with loopback readiness probe), fresh launch #2 (`8.3s`, distinct UUIDs, `5/5` case replay), and a clean separate-directory launch on the same macOS machine (`14s`, `5/5` replay, cached `postgres:17` and Go toolchain). Limits: real Chromium verification via Chrome DevTools MCP was blocked by macOS `EPERM` on `DevToolsActivePort` (not substituted with `jsdom`), second environment was same-machine separate directory, and the 6-minute human walkthrough timer has not yet been recorded end-to-end.
   - P0 · 3 h · Requires WW-09, WW-16, WW-17
   - _Requirements: 4.4, 10.1_
 

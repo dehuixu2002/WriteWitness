@@ -14,10 +14,13 @@ GO := go
 endif
 export npm_config_cache := $(LOCAL)/npm
 
-.PHONY: help build test race demo web-build dev validate db-config
+.PHONY: help build test race demo demo-lab demo-lab-stop demo-lab-reset web-build dev validate db-config
 help:
 	@echo "make walkthrough  Exercise review, MCP writes and PostgreSQL readback"
 	@echo "make demo       Run nine synthetic MCP experiments and refresh the report"
+	@echo "make demo-lab   Start the six-minute WW-18 loopback demo (PostgreSQL internal-only)"
+	@echo "make demo-lab-stop   Stop the WW-18 demo while preserving its volume"
+	@echo "make demo-lab-reset  Delete only the labeled WW-18 demo project and volume"
 	@echo "make test       Verify modules, run integration tests and vet Go code"
 	@echo "make race       Run the Go race detector"
 	@echo "make web-build  Build and test an offline HTML report"
@@ -43,6 +46,15 @@ test:
 
 race:
 	"$(GO)" test -race -count=1 ./...
+
+demo-lab:
+	sh scripts/demo-lab.sh up
+
+demo-lab-stop:
+	sh scripts/demo-lab.sh stop
+
+demo-lab-reset:
+	sh scripts/demo-lab.sh reset
 
 demo: build
 	@set -eu; tmp=$$(mktemp web/src/report.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \
