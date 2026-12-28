@@ -14,7 +14,7 @@ GO := go
 endif
 export npm_config_cache := $(LOCAL)/npm
 
-.PHONY: help build test race demo demo-lab demo-lab-stop demo-lab-reset verify-report policy-replay-test host-contract bench-fault-smoke bench-fault bench-perf-smoke bench-perf budget-test web-build dev validate db-config
+.PHONY: help build test race demo demo-lab demo-lab-stop demo-lab-reset verify-report policy-replay-test host-contract bench-fault-smoke bench-fault bench-perf-smoke bench-perf budget-test pilot-check pilot-local web-build dev validate db-config
 help:
 	@echo "make walkthrough  Exercise review, MCP writes and PostgreSQL readback"
 	@echo "make demo       Run nine synthetic MCP experiments and refresh the report"
@@ -29,6 +29,8 @@ help:
 	@echo "make bench-perf-smoke    Run WW-23 offline fixed-arrival smoke benchmark (5 modes + control)"
 	@echo "make bench-perf          Print WW-23 5.63-hour full matrix plan (use --confirm-long to execute)"
 	@echo "make budget-test         Run WW-24 offline optional model budget & pre-reservation tests"
+	@echo "make pilot-check         Run WW-25 scripted 5-task baseline & zero-key skip tests"
+	@echo "make pilot-local         Check for local model runtime (skips cleanly with SKIPPED if absent)"
 	@echo "make test       Verify modules, run integration tests and vet Go code"
 	@echo "make race       Run the Go race detector"
 	@echo "make web-build  Build and test an offline HTML report"
@@ -87,6 +89,13 @@ bench-perf: build
 
 budget-test: build
 	"$(GO)" test -race -v -count=1 ./internal/budget
+
+pilot-check: build
+	"$(GO)" test -race -v -count=1 ./internal/pilot
+	bin/ww pilot --source scripted --out-dir artifacts/pilot-scripted
+
+pilot-local: build
+	bin/ww pilot --source local-model --out-dir artifacts/pilot-local
 
 demo: build
 	@set -eu; tmp=$$(mktemp web/src/report.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \
