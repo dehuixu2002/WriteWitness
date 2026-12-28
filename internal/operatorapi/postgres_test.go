@@ -463,10 +463,12 @@ func TestOperatorAPILiveServe(t *testing.T) {
 	}
 	demoOp := makePending(t, ctx, gw, "demo", "ww14-ts-demo")
 	srv, err := NewServer(Config{
-		AllowedHosts:  []string{publicHost},
-		AllowedOrigin: "http://" + publicHost,
-		SecureCookies: false,
-		SessionTTL:    2 * time.Minute,
+		AllowedHosts:       []string{publicHost},
+		AllowedOrigin:      "http://" + publicHost,
+		SecureCookies:      false,
+		SessionTTL:         2 * time.Minute,
+		StreamPollInterval: 25 * time.Millisecond,
+		HeartbeatInterval:  5 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -488,7 +490,7 @@ func TestOperatorAPILiveServe(t *testing.T) {
 	go func() { serveErr <- httpSrv.Serve(ln) }()
 	meta, _ := json.Marshal(map[string]string{
 		"url": "http://" + publicHost, "tokA": tokA, "tokB": tokB,
-		"demoOp": demoOp, "ackOp": ackOp, "run64": run64, "run65": run65,
+		"demoOp": demoOp, "ackOp": ackOp, "run64": run64, "run65": run65, "tsDemoRun": "ww14-ts-demo",
 	})
 	tmpReady := readyFile + ".tmp"
 	if err := os.WriteFile(tmpReady, meta, 0600); err != nil {

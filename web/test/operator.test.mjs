@@ -501,3 +501,237 @@ test("live updates backfill on reconnect, reset on expiry and pause on snapshot_
   assert.equal(ui.doc.querySelector('[data-testid="note-body"]'), null)
   assert.equal(postCount, 0)
 })
+
+test("WW-15 convergence: failed snapshot keeps applied Last-Event-ID, disables writes, recovers on reconnect or heartbeat, and ignores late responses", async t => {
+  const html = await readFile(new URL("../dist-operator/operator.html", import.meta.url), "utf8")
+  const STREAM = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  const batch13 = JSON.stringify({
+    stream: STREAM, fromSeq: 13, toSeq: 13,
+    events: [{ seq: 13, operation: OP1, stage: 3, kind: "review.approved", occurredUs: 100, window: "", changes: -1, reason: "" }],
+  })
+  const sseBody = text => new Response(text, { status: 200, headers: { "Content-Type": "text/event-stream" } })
+
+  for (const mode of ["reconnect", "open-heartbeat"]) {
+    await t.test(mode, async st => {
+      const backend = makeBackend()
+      const base = backend.client("a")
+      const ids = []
+      let reads = 0
+      let appliedSeq = 0
+      let posts = 0
+      let closeOpen
+      const ui = await mount(st, html, async (url, init = {}) => {
+        const path = String(url)
+        if ((init.method || "GET").toUpperCase() === "POST" && path.includes("/operations/")) posts++
+        if (path.endsWith("/snapshot")) {
+          reads++
+          if (reads === 2) return new Response(JSON.stringify({ error: "store_error" }), { status: 503, headers: { "Content-Type": "application/json" } })
+          const d = await (await base.fetchImpl(url, init)).json()
+          if (reads >= 3) d.watermark = 13
+          appliedSeq = d.watermark
+          return Response.json(d)
+        }
+        if (path.endsWith("/events")) {
+          ids.push({ id: new Headers(init.headers).get("Last-Event-ID") || "", appliedAtSend: appliedSeq })
+          if (ids.length === 1) {
+            backend.ops.get(OP1).version = 2
+            backend.ops.get(OP1).state = "APPROVED"
+            if (mode === "reconnect") {
+              return sseBody(`event: batch\ndata: ${batch13}\n\n`)
+            }
+            const enc = new TextEncoder()
+            const stream = new ReadableStream({
+              start(ctrl) {
+                ctrl.enqueue(enc.encode(`event: batch\ndata: ${batch13}\n\n`))
+                const iv = setInterval(() => {
+                  try { ctrl.enqueue(enc.encode(": heartbeat\n\n")) } catch { clearInterval(iv) }
+                }, 40)
+                closeOpen = () => { clearInterval(iv); try { ctrl.close() } catch {} }
+              },
+              cancel() { closeOpen?.() },
+            })
+            return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } })
+          }
+          return sseBody(": heartbeat\n\n")
+        }
+        return base.fetchImpl(url, init)
+      })
+      st.after(() => closeOpen?.())
+      await ui.signIn("tok-a")
+      await ui.click([...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Live updates"))
+      await ui.waitFor(() => reads >= 2, "failed snapshot read", 200)
+      const enabledDuring503 = [...ui.doc.querySelectorAll(".actions button")].filter(el => !el.disabled)
+      assert.equal(enabledDuring503.length, 0, "stale card buttons must be disabled while pending sync")
+      await ui.waitFor(() => ui.doc.querySelector(".watermark")?.textContent.includes("seq 13"), "converged to seq 13", 250)
+      assert.ok(ids.every(entry => entry.id === `${STREAM}:${entry.appliedAtSend}`), `Last-Event-ID jumped ahead of applied snapshot: ${JSON.stringify(ids)}`)
+      if (mode === "open-heartbeat") assert.equal(ids.length, 1, "open heartbeat stream must recover without disconnecting")
+      assert.equal(posts, 0)
+    })
+  }
+
+  await t.test("persistent-503-pauses-then-manual-refresh", async st => {
+    const backend = makeBackend()
+    const base = backend.client("a")
+    let reads = 0
+    let recover = false
+    let posts = 0
+    const ui = await mount(st, html, async (url, init = {}) => {
+      const path = String(url)
+      if ((init.method || "GET").toUpperCase() === "POST" && path.includes("/operations/")) posts++
+      if (path.endsWith("/snapshot")) {
+        reads++
+        if (reads >= 2 && !recover) return new Response(JSON.stringify({ error: "store_error" }), { status: 503, headers: { "Content-Type": "application/json" } })
+        const d = await (await base.fetchImpl(url, init)).json()
+        if (recover) d.watermark = 13
+        return Response.json(d)
+      }
+      if (path.endsWith("/events")) {
+        backend.ops.get(OP1).version = 2
+        backend.ops.get(OP1).state = "APPROVED"
+        return sseBody(`event: batch\ndata: ${batch13}\n\n`)
+      }
+      return base.fetchImpl(url, init)
+    })
+    await ui.signIn("tok-a")
+    await ui.click([...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Live updates"))
+    await ui.waitFor(() => ui.doc.querySelector(".watermark")?.textContent.includes("sync_failed"), "sync_failed state", 400)
+    assert.equal([...ui.doc.querySelectorAll(".actions button")].filter(el => !el.disabled).length, 0)
+    assert.match(ui.doc.querySelector('[data-testid="status-banner"]').textContent, /Unable to synchronize/)
+    recover = true
+    await ui.click([...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Refresh"))
+    await ui.waitFor(() => ui.doc.querySelector(".watermark")?.textContent.includes("seq 13"), "manual refresh recovered", 200)
+    assert.equal(posts, 0)
+  })
+
+  await t.test("late-snapshot-after-truncation-cannot-resurrect-ui", async st => {
+    const backend = makeBackend()
+    const base = backend.client("a")
+    let reads = 0
+    let release
+    const hold = new Promise(resolve => { release = resolve })
+    let posts = 0
+    const ui = await mount(st, html, async (url, init = {}) => {
+      const path = String(url)
+      if ((init.method || "GET").toUpperCase() === "POST" && path.includes("/operations/")) posts++
+      if (path.endsWith("/snapshot")) {
+        reads++
+        const d = await (await base.fetchImpl(url, init)).json()
+        if (reads > 1) { d.watermark = 13; await hold }
+        return Response.json(d)
+      }
+      if (path.endsWith("/events")) {
+        backend.ops.get(OP1).version = 2
+        backend.ops.get(OP1).state = "APPROVED"
+        return sseBody(`event: batch\ndata: ${batch13}\n\nevent: reset\ndata: {"reason":"snapshot_truncated","totalCount":65,"limit":64}\n\n`)
+      }
+      return base.fetchImpl(url, init)
+    })
+    await ui.signIn("tok-a")
+    await ui.click([...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Live updates"))
+    await ui.waitFor(() => ui.doc.querySelector(".queue-list button") == null, "cleared on truncation", 200)
+    release()
+    await wait(80)
+    assert.equal(ui.doc.querySelectorAll(".queue-list button").length, 0)
+    assert.equal(ui.doc.querySelector('[data-testid="note-body"]'), null)
+    assert.match(ui.doc.querySelector('[data-testid="status-banner"]').textContent, /64-item snapshot limit/)
+    assert.equal(posts, 0)
+  })
+
+  await t.test("late-401-from-old-stream-does-not-clear-new-session", async st => {
+    const backend = makeBackend()
+    const baseA = backend.client("a")
+    const baseB = backend.client("b")
+    let activeBase = baseA
+    let releaseOld401
+    const old401Hold = new Promise(resolve => { releaseOld401 = resolve })
+    let streamCalls = 0
+    const ui = await mount(st, html, async (url, init = {}) => {
+      const path = String(url)
+      if (path.endsWith("/events")) {
+        streamCalls++
+        if (streamCalls === 1) {
+          // Intentionally ignore AbortSignal to verify epoch gating blocks stale 401.
+          await old401Hold
+          return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } })
+        }
+        return sseBody(": heartbeat\n\n")
+      }
+      return activeBase.fetchImpl(url, init)
+    })
+    await ui.signIn("tok-a")
+    await ui.click([...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Live updates"))
+    await ui.waitFor(() => streamCalls === 1, "first stream opened")
+    await ui.click([...ui.doc.querySelectorAll("header button")].find(el => el.textContent === "Sign out"))
+    await ui.waitFor(() => ui.doc.querySelector("#enrollment-token"), "signed out")
+    activeBase = baseB
+    await ui.signIn("tok-b")
+    releaseOld401()
+    await wait(60)
+    assert.equal(ui.doc.querySelector("#enrollment-token"), null, "stale 401 must not log out new session")
+    assert.equal(ui.doc.querySelectorAll(".queue-list button").length, 5)
+  })
+
+  await t.test("burst-coalesces-snapshots-and-429-retry-after-stops-on-pause", async st => {
+    const backend = makeBackend()
+    const base = backend.client("a")
+    let snapReads = 0
+    let releaseSnap
+    const holdSnap = new Promise(resolve => { releaseSnap = resolve })
+    let streamCalls = 0
+    const batch14 = JSON.stringify({
+      stream: STREAM, fromSeq: 14, toSeq: 14,
+      events: [{ seq: 14, operation: OP1, stage: 4, kind: "dispatch.claimed", occurredUs: 110, window: "", changes: -1, reason: "" }],
+    })
+    const ui = await mount(st, html, async (url, init = {}) => {
+      const path = String(url)
+      if (path.endsWith("/snapshot")) {
+        snapReads++
+        const d = await (await base.fetchImpl(url, init)).json()
+        if (snapReads === 2) {
+          await holdSnap
+          d.watermark = 13
+        } else if (snapReads >= 3) {
+          d.watermark = 14
+        }
+        return Response.json(d)
+      }
+      if (path.endsWith("/events")) {
+        streamCalls++
+        if (streamCalls === 1) {
+          const enc = new TextEncoder()
+          const s = new ReadableStream({
+            start(ctrl) {
+              ctrl.enqueue(enc.encode(`event: batch\ndata: ${batch13}\n\n`))
+              setTimeout(() => {
+                try { ctrl.enqueue(enc.encode(`event: batch\ndata: ${batch14}\n\n`)) } catch {}
+              }, 20)
+            },
+          })
+          return new Response(s, { status: 200, headers: { "Content-Type": "text/event-stream" } })
+        }
+        return new Response(JSON.stringify({ error: "too_many_streams" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "10" },
+        })
+      }
+      return base.fetchImpl(url, init)
+    })
+    await ui.signIn("tok-a")
+    await ui.click([...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Live updates"))
+    await ui.waitFor(() => snapReads === 2, "first refresh in flight", 150)
+    await wait(50)
+    // While snapReads===2 is hung, batch14 arrived and MUST coalesce instead of issuing a concurrent read.
+    assert.equal(snapReads, 2)
+    releaseSnap()
+    await ui.waitFor(() => ui.doc.querySelector(".watermark")?.textContent.includes("seq 14"), "caught up to seq 14", 200)
+    assert.equal(snapReads, 3)
+
+    // Toggle Pause -> Live updates to hit 429 with Retry-After: 10, then Pause to cancel retry timer.
+    await ui.click([...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Pause live"))
+    await ui.click([...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Live updates"))
+    await ui.waitFor(() => streamCalls === 2, "429 stream attempt", 150)
+    await ui.click([...ui.doc.querySelectorAll(".run-form button")].find(el => el.textContent === "Pause live"))
+    await wait(120)
+    assert.equal(streamCalls, 2, "paused stream must not reconnect during Retry-After backoff")
+  })
+})

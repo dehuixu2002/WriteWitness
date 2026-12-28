@@ -77,12 +77,27 @@ export interface AcknowledgementResult {
 export class ApiError extends Error {
   status: number
   code: string
-  constructor(status: number, code: string) {
+  retryAfterMs?: number
+  constructor(status: number, code: string, retryAfterMs?: number) {
     super(code)
     this.name = "ApiError"
     this.status = status
     this.code = code
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs
   }
+}
+
+export function parseRetryAfterMs(header: string | null, nowMs: number = Date.now()): number | undefined {
+  if (!header) return undefined
+  const trimmed = header.trim()
+  if (/^[0-9]{1,6}$/.test(trimmed)) {
+    return Math.min(30_000, Math.max(0, Number(trimmed) * 1000))
+  }
+  const dateMs = Date.parse(trimmed)
+  if (!Number.isNaN(dateMs)) {
+    return Math.min(30_000, Math.max(0, dateMs - nowMs))
+  }
+  return undefined
 }
 
 async function readErrorCode(res: Response): Promise<string> {
@@ -104,7 +119,7 @@ async function request(path: string, init: RequestInit): Promise<Response> {
     cache: "no-store",
   })
   if (!res.ok) {
-    throw new ApiError(res.status, await readErrorCode(res))
+    throw new ApiError(res.status, await readErrorCode(res), parseRetryAfterMs(res.headers.get("Retry-After")))
   }
   return res
 }
@@ -184,6 +199,36 @@ export interface StreamHandlers {
   onHeartbeat?: () => void
 }
 
+const MAX_SSE_BUFFER_CHARS = 256 * 1024
+
+function isValidBatch(value: unknown): value is StreamBatch {
+  if (!value || typeof value !== "object") return false
+  const b = value as Record<string, unknown>
+  if (typeof b.stream !== "string" || b.stream.length === 0) return false
+  if (typeof b.fromSeq !== "number" || !Number.isSafeInteger(b.fromSeq) || b.fromSeq < 1) return false
+  if (typeof b.toSeq !== "number" || !Number.isSafeInteger(b.toSeq) || b.toSeq < b.fromSeq) return false
+  if (!Array.isArray(b.events) || b.events.length === 0) return false
+  for (const item of b.events) {
+    if (!item || typeof item !== "object") return false
+    const ev = item as Record<string, unknown>
+    if (typeof ev.seq !== "number" || !Number.isSafeInteger(ev.seq) || ev.seq < 1) return false
+    if (typeof ev.operation !== "string" || ev.operation.length === 0) return false
+    if (typeof ev.kind !== "string" || ev.kind.length === 0) return false
+  }
+  return true
+}
+
+function isValidReset(value: unknown): value is StreamReset {
+  if (!value || typeof value !== "object") return false
+  const r = value as Record<string, unknown>
+  if (typeof r.reason !== "string" || r.reason.length === 0) return false
+  if (r.stream !== undefined && typeof r.stream !== "string") return false
+  if (r.watermark !== undefined && (typeof r.watermark !== "number" || !Number.isSafeInteger(r.watermark) || r.watermark < 0)) return false
+  if (r.totalCount !== undefined && (typeof r.totalCount !== "number" || !Number.isSafeInteger(r.totalCount) || r.totalCount < 0)) return false
+  if (r.limit !== undefined && (typeof r.limit !== "number" || !Number.isSafeInteger(r.limit) || r.limit < 0)) return false
+  return true
+}
+
 export async function subscribeRunEvents(
   run: string,
   lastEventID: string,
@@ -197,6 +242,10 @@ export async function subscribeRunEvents(
     headers,
     signal,
   })
+  const contentType = (res.headers.get("Content-Type") || "").toLowerCase()
+  if (!contentType.includes("text/event-stream")) {
+    throw new ApiError(res.status, "invalid_content_type")
+  }
   const body = res.body
   if (!body) {
     throw new ApiError(res.status, "stream_unavailable")
@@ -204,6 +253,13 @@ export async function subscribeRunEvents(
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buf = ""
+  let carryCR = false
+  const appendNormalized = (raw: string) => {
+    let text = carryCR ? "\r" + raw : raw
+    carryCR = text.endsWith("\r")
+    if (carryCR) text = text.slice(0, -1)
+    buf += text.replace(/\r\n|\r/g, "\n")
+  }
   const dispatch = (block: string) => {
     let event = ""
     const dataLines: string[] = []
@@ -227,26 +283,39 @@ export async function subscribeRunEvents(
       return
     }
     if (event === "batch") {
-      handlers.onBatch(parsed as StreamBatch)
+      if (!isValidBatch(parsed)) {
+        handlers.onReset({ reason: "invalid_frame" })
+        return
+      }
+      handlers.onBatch(parsed)
     } else if (event === "reset") {
-      handlers.onReset(parsed as StreamReset)
+      if (!isValidReset(parsed)) {
+        handlers.onReset({ reason: "invalid_frame" })
+        return
+      }
+      handlers.onReset(parsed)
     }
   }
   try {
     while (true) {
       const { value, done } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n")
+      if (done) {
+        // Per SSE framing rules, discard any incomplete trailing block lacking a blank-line delimiter.
+        break
+      }
+      appendNormalized(decoder.decode(value, { stream: true }))
+      if (buf.length > MAX_SSE_BUFFER_CHARS) {
+        handlers.onReset({ reason: "frame_too_large" })
+        return
+      }
       let sep = buf.indexOf("\n\n")
       while (sep !== -1) {
         const block = buf.slice(0, sep)
         buf = buf.slice(sep + 2)
-        if (block.trim().length > 0) dispatch(block)
+        if (block.length > 0) dispatch(block)
         sep = buf.indexOf("\n\n")
       }
     }
-    const tail = (buf + decoder.decode()).replace(/\r\n/g, "\n").trim()
-    if (tail.length > 0) dispatch(tail)
   } finally {
     try {
       await reader.cancel()

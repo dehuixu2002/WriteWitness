@@ -441,7 +441,7 @@ func TestSSESlowConsumerMaxStreamsAndCancellation(t *testing.T) {
 			head := seq.Load()
 			var out []proposal.ReviewEvent
 			for i := afterSeq + 1; i <= head; i++ {
-				out = append(out, proposal.ReviewEvent{Seq: i, Operation: demoHandle, Stage: 1, Kind: "proposal.created"})
+				out = append(out, proposal.ReviewEvent{Seq: i, Operation: demoHandle, Stage: 3, Kind: "review.approved"})
 			}
 			return proposal.ReviewEventBatch{Stream: s1, LastSeq: head, TotalProposals: 1, Events: out}, nil
 		},
@@ -577,4 +577,230 @@ func TestSSESlowConsumerMaxStreamsAndCancellation(t *testing.T) {
 			t.Fatalf("expected audit code %q in %q", want, joined)
 		}
 	}
+}
+
+func TestSSEAtomicBatchPaginationAndMidGroupResets(t *testing.T) {
+	const s = "44444444-4444-4444-8444-444444444444"
+	opID := func(n int) string {
+		return "11111111-1111-4111-8111-" + strings.Repeat("0", 12-len(strconvItoa(n))) + strconvItoa(n)
+	}
+	now := time.Date(2026, 12, 27, 22, 30, 0, 0, time.UTC)
+
+	runPaged := func(t *testing.T, rows []proposal.ReviewEvent, afterStart int64, wantFrames int) []sseFrame {
+		t.Helper()
+		head := int64(len(rows))
+		rev := &fakeReviewer{
+			db:     newFakeDB(now),
+			login:  "rev-a",
+			expiry: now.Add(5 * time.Minute),
+			eventsFn: func(_ context.Context, _, _ string, after int64, limit int) (proposal.ReviewEventBatch, error) {
+				if after == head {
+					return proposal.ReviewEventBatch{}, errors.New("stop polling")
+				}
+				end := min(int(after)+limit, len(rows))
+				return proposal.ReviewEventBatch{
+					Stream: s, LastSeq: head, TotalProposals: 16,
+					Events: rows[after:end],
+				}, nil
+			},
+		}
+		srv, err := NewServer(Config{
+			AllowedHosts: []string{testHost}, AllowedOrigin: testOrigin,
+			SessionTTL: 2 * time.Minute, StreamPollInterval: 15 * time.Millisecond,
+			StreamMaxBacklog: 64, Now: func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ck, _, _ := enroll(t, srv, Principal{OperatorID: "alice", Workspace: "demo", Store: rev})
+		req := newReq(http.MethodGet, "/api/v1/runs/ww15/events", "")
+		req.AddCookie(ck)
+		req.Header.Set("Last-Event-ID", s+":"+strconvItoa(int(afterStart)))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return readSSEFrames(t, rec.Body, wantFrames)
+	}
+
+	build := func(spec []struct {
+		op    int
+		stage int
+		kind  string
+	}) []proposal.ReviewEvent {
+		out := make([]proposal.ReviewEvent, 0, len(spec))
+		for i, item := range spec {
+			out = append(out, proposal.ReviewEvent{
+				Seq: int64(i + 1), Operation: opID(item.op), Stage: item.stage, Kind: item.kind,
+			})
+		}
+		return out
+	}
+
+	// Case 1 (exact Appendix B repro): 3..34 ends in readback.observed, 35 is verdict.CONFIRMED.
+	var c1 []struct {
+		op    int
+		stage int
+		kind  string
+	}
+	for i := 1; i <= 15; i++ {
+		c1 = append(c1,
+			struct{ op, stage int; kind string }{i, 1, "proposal.created"},
+			struct{ op, stage int; kind string }{i, 2, "policy.review_required"},
+		)
+	}
+	c1 = append(c1,
+		struct{ op, stage int; kind string }{2, 3, "review.denied"},
+		struct{ op, stage int; kind string }{1, 3, "review.approved"},
+		struct{ op, stage int; kind string }{1, 4, "dispatch.claimed"},
+		struct{ op, stage int; kind string }{1, 5, "readback.observed"},
+		struct{ op, stage int; kind string }{1, 6, "verdict.CONFIRMED"},
+	)
+	frames := runPaged(t, build(c1), 2, 2)
+	if len(frames) != 2 {
+		t.Fatalf("case1 frames=%d", len(frames))
+	}
+	var b1, b2 SSEBatchPayload
+	if err := json.Unmarshal([]byte(frames[0].data), &b1); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(frames[1].data), &b2); err != nil {
+		t.Fatal(err)
+	}
+	if b1.FromSeq != 3 || b1.ToSeq != 33 || b1.Events[len(b1.Events)-1].Kind != "dispatch.claimed" {
+		t.Fatalf("case1 frame1 split or misaligned: %+v", b1)
+	}
+	if b2.FromSeq != 34 || b2.ToSeq != 35 || b2.Events[0].Kind != "readback.observed" || b2.Events[1].Kind != "verdict.CONFIRMED" {
+		t.Fatalf("case1 frame2 mismatch: %+v", b2)
+	}
+
+	// Case 2: verdict.UNKNOWN at seq 32 followed by review.required at seq 33 must stay in one frame.
+	var c2 []struct {
+		op    int
+		stage int
+		kind  string
+	}
+	for i := 1; i <= 15; i++ {
+		c2 = append(c2,
+			struct{ op, stage int; kind string }{i, 1, "proposal.created"},
+			struct{ op, stage int; kind string }{i, 2, "policy.review_required"},
+		)
+	}
+	c2 = append(c2,
+		struct{ op, stage int; kind string }{1, 5, "readback.observed"},
+		struct{ op, stage int; kind string }{1, 6, "verdict.UNKNOWN"},
+		struct{ op, stage int; kind string }{1, 7, "review.required"},
+	)
+	frames = runPaged(t, build(c2), 0, 2)
+	if len(frames) != 2 {
+		t.Fatalf("case2 frames=%d", len(frames))
+	}
+	if err := json.Unmarshal([]byte(frames[0].data), &b1); err != nil || b1.FromSeq != 1 || b1.ToSeq != 30 {
+		t.Fatalf("case2 frame1 mismatch: %+v %v", b1, err)
+	}
+	if err := json.Unmarshal([]byte(frames[1].data), &b2); err != nil || b2.FromSeq != 31 || b2.ToSeq != 33 ||
+		len(b2.Events) != 3 || b2.Events[2].Kind != "review.required" {
+		t.Fatalf("case2 frame2 mismatch: %+v %v", b2, err)
+	}
+
+	// Case 3: proposal.created at seq 32 with policy.review_required at seq 33 trims to 31, then emits 32..33.
+	var c3 []struct {
+		op    int
+		stage int
+		kind  string
+	}
+	for i := 1; i <= 15; i++ {
+		c3 = append(c3,
+			struct{ op, stage int; kind string }{i, 1, "proposal.created"},
+			struct{ op, stage int; kind string }{i, 2, "policy.review_required"},
+		)
+	}
+	c3 = append(c3,
+		struct{ op, stage int; kind string }{1, 3, "review.approved"},
+		struct{ op, stage int; kind string }{16, 1, "proposal.created"},
+		struct{ op, stage int; kind string }{16, 2, "policy.review_required"},
+	)
+	frames = runPaged(t, build(c3), 0, 2)
+	if len(frames) != 2 {
+		t.Fatalf("case3 frames=%d", len(frames))
+	}
+	if err := json.Unmarshal([]byte(frames[0].data), &b1); err != nil || b1.FromSeq != 1 || b1.ToSeq != 31 {
+		t.Fatalf("case3 frame1 mismatch: %+v %v", b1, err)
+	}
+	if err := json.Unmarshal([]byte(frames[1].data), &b2); err != nil || b2.FromSeq != 32 || b2.ToSeq != 33 ||
+		b2.Events[0].Kind != "proposal.created" || b2.Events[1].Kind != "policy.review_required" {
+		t.Fatalf("case3 frame2 mismatch: %+v %v", b2, err)
+	}
+
+	// Case 4: complete pair ending cleanly at seq 32 followed by single event at seq 33 emits 32 then 1.
+	var c4 []struct {
+		op    int
+		stage int
+		kind  string
+	}
+	for i := 1; i <= 16; i++ {
+		c4 = append(c4,
+			struct{ op, stage int; kind string }{i, 1, "proposal.created"},
+			struct{ op, stage int; kind string }{i, 2, "policy.review_required"},
+		)
+	}
+	c4 = append(c4, struct{ op, stage int; kind string }{1, 3, "review.approved"})
+	frames = runPaged(t, build(c4), 0, 2)
+	if len(frames) != 2 {
+		t.Fatalf("case4 frames=%d", len(frames))
+	}
+	if err := json.Unmarshal([]byte(frames[0].data), &b1); err != nil || b1.FromSeq != 1 || b1.ToSeq != 32 {
+		t.Fatalf("case4 frame1 mismatch: %+v %v", b1, err)
+	}
+	if err := json.Unmarshal([]byte(frames[1].data), &b2); err != nil || b2.FromSeq != 33 || b2.ToSeq != 33 {
+		t.Fatalf("case4 frame2 mismatch: %+v %v", b2, err)
+	}
+
+	// Case 5: cursor landing inside an atomic group triggers explicit mid_group_cursor reset.
+	frames = runPaged(t, build(c1), 1, 1)
+	if len(frames) != 1 || frames[0].event != "reset" || !strings.Contains(frames[0].data, `"mid_group_cursor"`) {
+		t.Fatalf("mid-group cursor (policy.review_required) mismatch: %+v", frames)
+	}
+	frames = runPaged(t, build(c2), 31, 1)
+	if len(frames) != 1 || frames[0].event != "reset" || !strings.Contains(frames[0].data, `"mid_group_cursor"`) {
+		t.Fatalf("mid-group cursor (verdict.UNKNOWN) mismatch: %+v", frames)
+	}
+	frames = runPaged(t, build(c2), 32, 1)
+	if len(frames) != 1 || frames[0].event != "reset" || !strings.Contains(frames[0].data, `"mid_group_cursor"`) {
+		t.Fatalf("mid-group cursor (review.required) mismatch: %+v", frames)
+	}
+
+	// Case 6: mismatched operation inside a pair triggers group_boundary_error without looping.
+	badRows := build([]struct {
+		op    int
+		stage int
+		kind  string
+	}{
+		{1, 1, "proposal.created"},
+		{2, 2, "policy.review_required"},
+	})
+	frames = runPaged(t, badRows, 0, 1)
+	if len(frames) != 1 || frames[0].event != "reset" || !strings.Contains(frames[0].data, `"group_boundary_error"`) {
+		t.Fatalf("mismatched group pair mismatch: %+v", frames)
+	}
+}
+
+func strconvItoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
 }

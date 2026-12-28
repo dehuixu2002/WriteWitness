@@ -276,18 +276,98 @@ func (s *Server) handleEvents(aw *auditWriter, r *http.Request, run string) {
 		}
 	}
 
+	trimAtomicBatch := func(events []proposal.ReviewEvent, expectedStart, lastSeq int64) ([]proposal.ReviewEvent, string) {
+		if len(events) == 0 {
+			return nil, ""
+		}
+		for i, e := range events {
+			if e.Seq != expectedStart+int64(i) {
+				return nil, "gap"
+			}
+		}
+		isContinuation := func(kind string) bool {
+			return kind == "policy.review_required" || strings.HasPrefix(kind, "verdict.") || kind == "review.required"
+		}
+		if isContinuation(events[0].Kind) {
+			return nil, "mid_group_cursor"
+		}
+		hasMore := events[len(events)-1].Seq < lastSeq
+		safeEnd := 0
+		for i := 0; i < len(events); {
+			cur := events[i]
+			switch cur.Kind {
+			case "proposal.created":
+				if i+1 >= len(events) {
+					if hasMore {
+						goto done
+					}
+					return nil, "group_boundary_error"
+				}
+				next := events[i+1]
+				if next.Kind != "policy.review_required" || next.Operation != cur.Operation || next.Stage != cur.Stage+1 {
+					return nil, "group_boundary_error"
+				}
+				i += 2
+				safeEnd = i
+			case "readback.observed":
+				if i+1 >= len(events) {
+					if hasMore {
+						goto done
+					}
+					return nil, "group_boundary_error"
+				}
+				verdict := events[i+1]
+				if !strings.HasPrefix(verdict.Kind, "verdict.") || verdict.Operation != cur.Operation || verdict.Stage != cur.Stage+1 {
+					return nil, "group_boundary_error"
+				}
+				if verdict.Kind == "verdict.UNKNOWN" {
+					if i+2 < len(events) {
+						third := events[i+2]
+						if third.Kind == "review.required" {
+							if third.Operation != cur.Operation || third.Stage != verdict.Stage+1 {
+								return nil, "group_boundary_error"
+							}
+							i += 3
+							safeEnd = i
+							continue
+						}
+					} else if hasMore {
+						// A full/truncated page ending on verdict.UNKNOWN cannot tell whether
+						// review.required follows immediately in the next page.
+						goto done
+					}
+				}
+				i += 2
+				safeEnd = i
+			case "review.approved", "review.denied", "dispatch.claimed", "review.acknowledged":
+				i++
+				safeEnd = i
+			default:
+				return nil, "group_boundary_error"
+			}
+		}
+	done:
+		if safeEnd == 0 {
+			return nil, "group_boundary_error"
+		}
+		return events[:safeEnd], ""
+	}
+
 	emitBatch := func(b proposal.ReviewEventBatch) bool {
 		if len(b.Events) == 0 {
 			return true
 		}
-		expected := cursorSeq + 1
-		items := make([]SSEEventItem, 0, len(b.Events))
-		for _, e := range b.Events {
-			if e.Seq != expected {
-				sendReset("gap", b.Stream, b.LastSeq, 0, 0)
-				return false
-			}
-			expected++
+		safe, resetReason := trimAtomicBatch(b.Events, cursorSeq+1, b.LastSeq)
+		if resetReason != "" {
+			sendReset(resetReason, b.Stream, b.LastSeq, 0, 0)
+			return false
+		}
+		if len(safe) == 0 {
+			sendReset("group_boundary_error", b.Stream, b.LastSeq, 0, 0)
+			return false
+		}
+		items := make([]SSEEventItem, 0, len(safe))
+		for _, e := range safe {
 			items = append(items, SSEEventItem{
 				Seq: e.Seq, Operation: e.Operation, Stage: e.Stage, Kind: e.Kind,
 				OccurredUS: e.OccurredUS, Window: e.Window, Changes: e.Changes, Reason: e.Reason,

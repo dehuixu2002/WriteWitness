@@ -15,6 +15,7 @@ import {
 } from "./api"
 import {
   applyBatch,
+  applyInitialSync,
   applyReset,
   applySnapshotCursor,
   emptyStreamState,
@@ -78,14 +79,18 @@ function OperatorApp() {
   const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null)
   const [enrolling, setEnrolling] = useState(false)
   const [liveEnabled, setLiveEnabled] = useState(false)
-  const [liveStatus, setLiveStatus] = useState<"paused" | "connecting" | "live">("paused")
+  const [liveStatus, setLiveStatus] = useState<"paused" | "connecting" | "live" | "syncing" | "sync_failed">("paused")
+  const [syncOutOfDate, setSyncOutOfDate] = useState(false)
 
   // Monotonic epochs/sequences guarantee stale GETs or prior contexts can never
   // overwrite state or expose an actionable card belonging to another selection.
   const sessionEpoch = useRef(0)
+  const streamEpoch = useRef(0)
   const snapSeq = useRef(0)
   const detailSeq = useRef(0)
   const streamState = useRef<StreamCursorState>(emptyStreamState())
+  const syncOutOfDateRef = useRef(false)
+  const activeStreamAbort = useRef<AbortController | null>(null)
   const activeRunRef = useRef("ww13-demo")
   const selectedHandleRef = useRef("")
   const detailStatusRef = useRef<DetailStatus>("idle")
@@ -104,6 +109,19 @@ function OperatorApp() {
     setDetailStatus(next)
   }, [])
 
+  const setSyncFlag = useCallback((next: boolean) => {
+    syncOutOfDateRef.current = next
+    setSyncOutOfDate(next)
+  }, [])
+
+  const abortLiveStream = useCallback(() => {
+    streamEpoch.current++
+    if (activeStreamAbort.current) {
+      activeStreamAbort.current.abort()
+      activeStreamAbort.current = null
+    }
+  }, [])
+
   const clearDetail = useCallback(
     (status: DetailStatus, keepHandle: boolean) => {
       detailSeq.current++
@@ -117,12 +135,35 @@ function OperatorApp() {
     [setStatus],
   )
 
-  const clearAuth = useCallback(
+  const handleTruncated = useCallback(
     (text: string) => {
-      sessionEpoch.current++
+      abortLiveStream()
       snapSeq.current++
       detailSeq.current++
       streamState.current = emptyStreamState()
+      setSyncFlag(false)
+      selectedHandleRef.current = ""
+      detailStatusRef.current = "idle"
+      const cleared: ServerState = { ...serverRef.current, snapshot: null, detail: null, detailEtag: "" }
+      serverRef.current = cleared
+      setServer(cleared)
+      setSelectedHandle("")
+      setDetailStatus("idle")
+      setLiveEnabled(false)
+      setLiveStatus("paused")
+      setNotice({ tone: "warning", text })
+    },
+    [abortLiveStream, setSyncFlag],
+  )
+
+  const clearAuth = useCallback(
+    (text: string) => {
+      sessionEpoch.current++
+      abortLiveStream()
+      snapSeq.current++
+      detailSeq.current++
+      streamState.current = emptyStreamState()
+      setSyncFlag(false)
       selectedHandleRef.current = ""
       detailStatusRef.current = "idle"
       const empty: ServerState = { session: null, snapshot: null, detail: null, detailEtag: "" }
@@ -138,7 +179,7 @@ function OperatorApp() {
       setMobileView("queue")
       setNotice({ tone: "warning", text })
     },
-    [],
+    [abortLiveStream, setSyncFlag],
   )
 
   const loadDetail = useCallback(
@@ -214,29 +255,44 @@ function OperatorApp() {
       const switchingRun = run !== activeRunRef.current
       const seq = ++snapSeq.current
       if (switchingRun) {
+        abortLiveStream()
         activeRunRef.current = run
         streamState.current = emptyStreamState()
+        setSyncFlag(false)
         setActiveRun(run)
         clearDetail("idle", false)
-        setServer(prev => ({ ...prev, snapshot: null, detail: null, detailEtag: "" }))
+        const resetSnap: ServerState = { ...serverRef.current, snapshot: null, detail: null, detailEtag: "" }
+        serverRef.current = resetSnap
+        setServer(resetSnap)
       }
       try {
         const snap = await fetchSnapshot(run)
         if (seq !== snapSeq.current || sessEpoch !== sessionEpoch.current || run !== activeRunRef.current) {
           return null
         }
-        if (snap.workspace !== sess.workspace || snap.run !== run || !snap.complete) {
-          streamState.current = emptyStreamState()
-          clearDetail("idle", false)
-          setServer(prev => ({ ...prev, snapshot: null, detail: null, detailEtag: "" }))
-          setNotice({ tone: "warning", text: "Snapshot is incomplete or exceeds the 64-item limit. Cannot display a partial queue." })
+        if (
+          snap.workspace !== sess.workspace ||
+          snap.run !== run ||
+          !snap.complete ||
+          snap.totalCount > snap.items.length ||
+          snap.totalCount > snap.limit
+        ) {
+          handleTruncated("Snapshot is incomplete or exceeds the 64-item limit. Cannot display a partial queue.")
           return null
         }
         const cursorStep = applySnapshotCursor(streamState.current, snap.stream, snap.watermark)
         if (cursorStep.action === "ignore" && cursorStep.reason === "stale_revision") {
           return serverRef.current.snapshot
         }
+        if (cursorStep.action === "reset") {
+          handleTruncated("Snapshot metadata was invalid. Cannot display a partial queue.")
+          return null
+        }
         streamState.current = cursorStep.state
+        setSyncFlag(cursorStep.state.needsSync)
+        if (!cursorStep.state.needsSync) {
+          setLiveStatus(prev => (prev === "sync_failed" ? "paused" : prev))
+        }
         setServer(prev => ({ ...prev, snapshot: snap }))
         const currentHandle = selectedHandleRef.current
         const currentDetail = serverRef.current.detail
@@ -265,112 +321,252 @@ function OperatorApp() {
           return null
         }
         if (err instanceof ApiError && err.status === 409 && err.code === "snapshot_truncated") {
-          clearDetail("idle", false)
-          setServer(prev => ({ ...prev, snapshot: null, detail: null, detailEtag: "" }))
-          setNotice({ tone: "warning", text: "Queue exceeds the 64-item snapshot limit. Cannot safely display a partial snapshot." })
+          handleTruncated("Queue exceeds the 64-item snapshot limit. Cannot safely display a partial snapshot.")
           return null
         }
         setNotice({ tone: "error", text: "Unable to load the approval queue." })
         return null
       }
     },
-    [clearAuth, clearDetail, loadDetail],
+    [abortLiveStream, clearAuth, clearDetail, handleTruncated, loadDetail, setSyncFlag],
   )
 
   useEffect(() => {
     if (!liveEnabled || !server.session) {
-      setLiveStatus("paused")
+      setLiveStatus(prev => (prev === "sync_failed" ? prev : "paused"))
       return
     }
     const sessEpoch = sessionEpoch.current
+    const myStreamEpoch = ++streamEpoch.current
     const run = activeRun
     let cancelled = false
+    let stop = false
     let currentAbort: AbortController | null = null
-    let timer: number | undefined
+    let reconnectTimer: number | undefined
+    let refreshTimer: number | undefined
+    let refreshInFlight: Promise<void> | null = null
+    let refreshDirty = false
+    let refreshFailures = 0
+    let reconnectAttempts = 0
+    let resetStreak = 0
+    const MAX_REFRESH_FAILURES = 4
+
+    const isStale = () =>
+      stop ||
+      cancelled ||
+      sessEpoch !== sessionEpoch.current ||
+      myStreamEpoch !== streamEpoch.current ||
+      run !== activeRunRef.current
+
+    const refreshBackoffMs = (attempt: number) => Math.min(2000, 120 * 2 ** Math.min(attempt, 4))
+    const streamBackoffMs = (attempt: number, retryAfterMs?: number) => {
+      const exp = Math.min(30_000, 250 * 2 ** Math.min(attempt, 7))
+      return retryAfterMs !== undefined ? Math.min(30_000, Math.max(exp, retryAfterMs)) : exp
+    }
+
+    const scheduleRefresh = (immediate: boolean) => {
+      if (isStale()) return
+      if (refreshInFlight) {
+        refreshDirty = true
+        return
+      }
+      const launch = () => {
+        if (isStale()) return
+        let nextImmediate: boolean | null = null
+        refreshInFlight = doRefresh(imm => {
+          if (nextImmediate === null || imm) nextImmediate = imm
+        }).finally(() => {
+          refreshInFlight = null
+          if (isStale()) return
+          if (refreshDirty) {
+            refreshDirty = false
+            scheduleRefresh(true)
+          } else if (nextImmediate !== null) {
+            scheduleRefresh(nextImmediate)
+          }
+        })
+      }
+      if (immediate) {
+        if (refreshTimer !== undefined) {
+          window.clearTimeout(refreshTimer)
+          refreshTimer = undefined
+        }
+        launch()
+        return
+      }
+      if (refreshTimer !== undefined) return
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined
+        launch()
+      }, refreshBackoffMs(refreshFailures))
+    }
+
+    const doRefresh = async (queueNext: (immediate: boolean) => void) => {
+      if (isStale()) return
+      const prevMark = streamState.current.appliedCursor
+      setLiveStatus("syncing")
+      const snap = await loadSnapshot(run)
+      if (isStale()) return
+      if (!snap) {
+        if (!streamState.current.needsSync) {
+          // Truncation or auth cleared the run already.
+          return
+        }
+        refreshFailures++
+        if (refreshFailures >= MAX_REFRESH_FAILURES) {
+          stop = true
+          setLiveStatus("sync_failed")
+          setLiveEnabled(false)
+          setNotice({
+            tone: "warning",
+            text: "Unable to synchronize the approval queue after repeated errors. Click Refresh or Live updates to retry.",
+          })
+          currentAbort?.abort()
+          return
+        }
+        queueNext(false)
+        return
+      }
+      if (streamState.current.needsSync || refreshDirty) {
+        const progressed = snap.watermark > prevMark
+        refreshDirty = false
+        if (progressed) {
+          refreshFailures = 0
+          queueNext(true)
+        } else {
+          refreshFailures++
+          if (refreshFailures >= MAX_REFRESH_FAILURES) {
+            stop = true
+            setLiveStatus("sync_failed")
+            setLiveEnabled(false)
+            setNotice({
+              tone: "warning",
+              text: "Approval queue remained behind the live event stream. Click Refresh or Live updates to retry.",
+            })
+            currentAbort?.abort()
+            return
+          }
+          queueNext(false)
+        }
+        return
+      }
+      refreshFailures = 0
+      resetStreak = 0
+      setLiveStatus("live")
+      setNotice(prev =>
+        prev && (prev.text === "Unable to load the approval queue." || prev.text.includes("Unable to synchronize"))
+          ? null
+          : prev,
+      )
+    }
 
     const runLoop = async () => {
-      while (!cancelled && sessEpoch === sessionEpoch.current && run === activeRunRef.current) {
-        currentAbort = new AbortController()
-        setLiveStatus("connecting")
-        let stop = false
-        let pendingRefresh: Promise<unknown> | null = null
+      while (!isStale()) {
+        const ac = new AbortController()
+        currentAbort = ac
+        activeStreamAbort.current = ac
+        setLiveStatus(syncOutOfDateRef.current ? "syncing" : "connecting")
+        let lastRetryAfter: number | undefined
         try {
-          await subscribeRunEvents(run, formatLastEventID(streamState.current), currentAbort.signal, {
+          await subscribeRunEvents(run, formatLastEventID(streamState.current), ac.signal, {
             onHeartbeat: () => {
-              if (!cancelled) setLiveStatus("live")
+              if (isStale()) return
+              reconnectAttempts = 0
+              if (streamState.current.needsSync) {
+                scheduleRefresh(false)
+              } else {
+                setLiveStatus("live")
+              }
             },
             onBatch: batch => {
-              if (cancelled || sessEpoch !== sessionEpoch.current || run !== activeRunRef.current) return
-              setLiveStatus("live")
+              if (isStale()) return
               const step = applyBatch(streamState.current, batch)
+              if (step.action === "ignore") {
+                reconnectAttempts = 0
+                if (!streamState.current.needsSync) setLiveStatus("live")
+                return
+              }
               streamState.current = step.state
+              setSyncFlag(step.state.needsSync)
               if (step.action === "refresh") {
-                pendingRefresh = loadSnapshot(run)
-              } else if (step.action === "reset") {
-                pendingRefresh = loadSnapshot(run)
-                currentAbort?.abort()
+                reconnectAttempts = 0
+                resetStreak = 0
+                scheduleRefresh(true)
+              } else {
+                resetStreak++
+                scheduleRefresh(true)
+                ac.abort()
               }
             },
             onReset: reset => {
-              if (cancelled || sessEpoch !== sessionEpoch.current || run !== activeRunRef.current) return
+              if (isStale()) return
               if (reset.reason === "snapshot_truncated") {
-                streamState.current = emptyStreamState()
-                clearDetail("idle", false)
-                setServer(prev => ({ ...prev, snapshot: null, detail: null, detailEtag: "" }))
-                setNotice({ tone: "warning", text: "Queue exceeds the 64-item snapshot limit. Live updates paused." })
-                setLiveEnabled(false)
                 stop = true
-                currentAbort?.abort()
+                handleTruncated("Queue exceeds the 64-item snapshot limit. Live updates paused.")
                 return
               }
               if (reset.reason === "initial_sync") {
-                setLiveStatus("live")
-                const step = applySnapshotCursor(streamState.current, reset.stream ?? "", reset.watermark ?? 0)
+                reconnectAttempts = 0
+                const step = applyInitialSync(streamState.current, reset.stream ?? "", reset.watermark ?? 0)
+                if (step.action === "ignore") {
+                  if (!streamState.current.needsSync) setLiveStatus("live")
+                  return
+                }
                 streamState.current = step.state
-                const currentMark = serverRef.current.snapshot?.watermark ?? -1
-                if (step.action === "refresh" && (reset.watermark ?? 0) > currentMark) {
-                  pendingRefresh = loadSnapshot(run)
+                setSyncFlag(step.state.needsSync)
+                scheduleRefresh(true)
+                if (step.action === "reset") {
+                  resetStreak++
+                  ac.abort()
                 }
                 return
               }
               const step = applyReset(reset)
               streamState.current = step.state
-              pendingRefresh = loadSnapshot(run)
-              currentAbort?.abort()
+              setSyncFlag(true)
+              resetStreak++
+              scheduleRefresh(true)
+              ac.abort()
             },
           })
         } catch (err) {
+          if (isStale()) return
           if (err instanceof ApiError && err.status === 401) {
             clearAuth("Session expired or revoked. Enroll again to continue.")
             return
           }
-          if (stop || cancelled || sessEpoch !== sessionEpoch.current || run !== activeRunRef.current) {
-            return
-          }
+          lastRetryAfter = err instanceof ApiError ? err.retryAfterMs : undefined
+          reconnectAttempts++
         }
-        if (stop || cancelled || sessEpoch !== sessionEpoch.current || run !== activeRunRef.current) {
-          return
+        if (isStale()) return
+        if (refreshInFlight) {
+          await refreshInFlight
         }
-        if (pendingRefresh) {
-          await pendingRefresh
-          pendingRefresh = null
+        if (isStale()) return
+        if (streamState.current.needsSync) {
+          scheduleRefresh(false)
         }
-        if (cancelled || sessEpoch !== sessionEpoch.current || run !== activeRunRef.current) {
-          return
-        }
-        setLiveStatus("connecting")
+        const delay = streamBackoffMs(Math.max(0, Math.max(reconnectAttempts, resetStreak) - 1), lastRetryAfter)
+        setLiveStatus(streamState.current.needsSync ? "syncing" : "connecting")
         await new Promise<void>(resolve => {
-          timer = window.setTimeout(resolve, 250)
+          reconnectTimer = window.setTimeout(resolve, delay)
         })
       }
+    }
+    if (streamState.current.needsSync) {
+      scheduleRefresh(true)
     }
     void runLoop()
     return () => {
       cancelled = true
-      if (timer !== undefined) window.clearTimeout(timer)
-      currentAbort?.abort()
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
+      if (currentAbort) {
+        currentAbort.abort()
+        if (activeStreamAbort.current === currentAbort) activeStreamAbort.current = null
+      }
     }
-  }, [activeRun, clearAuth, clearDetail, liveEnabled, loadSnapshot, server.session])
+  }, [activeRun, clearAuth, handleTruncated, liveEnabled, loadSnapshot, server.session, setSyncFlag])
 
   useEffect(() => {
     if (shouldFocusDetail.current && detailHeadingRef.current) {
@@ -409,6 +605,11 @@ function OperatorApp() {
     try {
       const session = await createSession(trimmedToken)
       if (startEpoch !== sessionEpoch.current) return
+      abortLiveStream()
+      streamState.current = emptyStreamState()
+      setSyncFlag(false)
+      setLiveEnabled(false)
+      setLiveStatus("paused")
       setTokenInput("")
       selectedHandleRef.current = ""
       activeRunRef.current = trimmedRun
@@ -441,6 +642,7 @@ function OperatorApp() {
   }
 
   const handleSignOut = async () => {
+    abortLiveStream()
     const csrf = serverRef.current.session?.csrfToken
     if (csrf) {
       try {
@@ -458,8 +660,10 @@ function OperatorApp() {
     selHandle: string,
     status: DetailStatus,
     sub: SubmittingState,
+    outOfDate: boolean,
   ): boolean => {
     if (
+      outOfDate ||
       !srv.session ||
       !srv.snapshot ||
       !srv.detail ||
@@ -488,7 +692,7 @@ function OperatorApp() {
     const liveRun = activeRunRef.current
     const liveHandle = selectedHandleRef.current
     const liveStatus = detailStatusRef.current
-    if (!matchesLiveContext(live, liveRun, liveHandle, liveStatus, submittingRef.current)) {
+    if (!matchesLiveContext(live, liveRun, liveHandle, liveStatus, submittingRef.current, syncOutOfDateRef.current)) {
       return
     }
     const session = live.session!
@@ -600,7 +804,7 @@ function OperatorApp() {
   const items = filterItems(server.snapshot?.items ?? [], filter)
   const busy = submitting.phase !== "idle"
   const activeDetail = server.detail
-  const cardReady = matchesLiveContext(server, activeRun, selectedHandle, detailStatus, submitting)
+  const cardReady = matchesLiveContext(server, activeRun, selectedHandle, detailStatus, submitting, syncOutOfDate)
 
   const onQueueKeyDown = (ev: React.KeyboardEvent, idx: number) => {
     if (items.length === 0) return
@@ -722,7 +926,7 @@ function OperatorApp() {
               </form>
               <span className="watermark">
                 {server.snapshot
-                  ? `stream ${server.snapshot.stream ? shortHandle(server.snapshot.stream) : "none"} · seq ${server.snapshot.watermark} · ${liveStatus}`
+                  ? `stream ${server.snapshot.stream ? shortHandle(server.snapshot.stream) : "none"} · seq ${server.snapshot.watermark}${syncOutOfDate ? " (pending sync)" : ""} · ${liveStatus}`
                   : `snapshot unavailable · ${liveStatus}`}
               </span>
             </div>

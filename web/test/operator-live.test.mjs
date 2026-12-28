@@ -9,6 +9,7 @@ import {
   fetchSnapshot,
   submitAcknowledgement,
   submitDecision,
+  subscribeRunEvents,
 } from "../src/operator/api.ts"
 
 const metaFile = process.env.WW_LIVE_META_FILE
@@ -69,19 +70,119 @@ test("live TypeScript client drives real Go HTTP operator API and PostgreSQL 17"
     assert.equal(cardA.detail.version, 1)
     assert.equal(cardA.etag, '"1"')
 
-    const decided = await submitDecision(meta.demoOp, 1, "approve", sessA.csrfToken)
-    assert.equal(decided.result.state, "APPROVED")
-    assert.equal(decided.result.version, 2)
-    assert.equal(decided.etag, '"2"')
+    const beforeSnap = await fetchSnapshot(meta.tsDemoRun)
+    assert.equal(beforeSnap.complete, true)
+    assert.equal(beforeSnap.watermark, 2)
+    assert.ok(beforeSnap.stream)
 
+    // Session B (distinct DB reviewer login) subscribes from snapshot watermark 2
+    // while Session A approves meta.demoOp; assert live batch delivery, reconnect
+    // backfill equality, and 65-item snapshot_truncated reset over real TCP SSE.
     globalThis.fetch = ctxB
     const sessB = await createSession(meta.tokB)
+    const liveAC = new AbortController()
+    let resolveLiveBatch
+    const liveBatchSeen = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("timed out waiting for live SSE batch")), 5000)
+      resolveLiveBatch = batch => {
+        clearTimeout(t)
+        resolve(batch)
+      }
+    })
+    const liveTask = subscribeRunEvents(
+      meta.tsDemoRun,
+      `${beforeSnap.stream}:${beforeSnap.watermark}`,
+      liveAC.signal,
+      {
+        onBatch: batch => resolveLiveBatch(batch),
+        onReset: reset => resolveLiveBatch({ unexpectedReset: reset }),
+      },
+    ).catch(err => {
+      if (!liveAC.signal.aborted) throw err
+    })
+
+    let liveBatch
+    try {
+      globalThis.fetch = ctxA
+      const decided = await submitDecision(meta.demoOp, 1, "approve", sessA.csrfToken)
+      assert.equal(decided.result.state, "APPROVED")
+      assert.equal(decided.result.version, 2)
+      assert.equal(decided.etag, '"2"')
+
+      liveBatch = await liveBatchSeen
+    } finally {
+      liveAC.abort()
+      await liveTask
+    }
+    assert.equal(liveBatch.stream, beforeSnap.stream)
+    assert.equal(liveBatch.fromSeq, 3)
+    assert.equal(liveBatch.toSeq, 3)
+    assert.equal(liveBatch.events.length, 1)
+    assert.equal(liveBatch.events[0].operation, meta.demoOp)
+    assert.equal(liveBatch.events[0].kind, "review.approved")
+    assert.doesNotMatch(JSON.stringify(liveBatch), /Reviewed/)
+
+    // Reconnect using the pre-decision snapshot watermark and verify backfill matches fresh snapshot.
+    globalThis.fetch = ctxB
+    const replayAC = new AbortController()
+    let resolveReplay
+    const replaySeen = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("timed out waiting for reconnect backfill")), 5000)
+      resolveReplay = batch => {
+        clearTimeout(t)
+        resolve(batch)
+      }
+    })
+    const replayTask = subscribeRunEvents(
+      meta.tsDemoRun,
+      `${beforeSnap.stream}:${beforeSnap.watermark}`,
+      replayAC.signal,
+      {
+        onBatch: batch => resolveReplay(batch),
+        onReset: reset => resolveReplay({ unexpectedReset: reset }),
+      },
+    ).catch(err => {
+      if (!replayAC.signal.aborted) throw err
+    })
+    let replayBatch
+    try {
+      replayBatch = await replaySeen
+    } finally {
+      replayAC.abort()
+      await replayTask
+    }
+    assert.deepEqual(replayBatch, liveBatch)
+    const afterSnap = await fetchSnapshot(meta.tsDemoRun)
+    assert.equal(afterSnap.watermark, replayBatch.toSeq)
+    assert.equal(afterSnap.items[0].operation, meta.demoOp)
+    assert.equal(afterSnap.items[0].state, "APPROVED")
+    assert.equal(afterSnap.items[0].version, 2)
+
     await assert.rejects(
       () => submitDecision(meta.demoOp, 1, "reject", sessB.csrfToken),
       err => err instanceof ApiError && err.status === 412 && err.code === "stale",
     )
 
+    // Real 65-item run over SSE must emit snapshot_truncated reset without watermark.
     globalThis.fetch = ctxA
+    const overAC = new AbortController()
+    const overResets = []
+    const overTimer = setTimeout(() => overAC.abort(), 5000)
+    try {
+      await subscribeRunEvents(meta.run65, "", overAC.signal, {
+        onBatch: batch => overResets.push({ unexpectedBatch: batch }),
+        onReset: reset => overResets.push(reset),
+      })
+    } finally {
+      clearTimeout(overTimer)
+      overAC.abort()
+    }
+    assert.equal(overResets.length, 1)
+    assert.equal(overResets[0].reason, "snapshot_truncated")
+    assert.equal(overResets[0].totalCount, 65)
+    assert.equal(overResets[0].limit, 64)
+    assert.equal(overResets[0].watermark, undefined)
+
     const ackCard = await fetchOperation(meta.ackOp)
     assert.equal(ackCard.detail.state, "UNKNOWN")
     assert.equal(ackCard.detail.disposition, "required")

@@ -169,7 +169,7 @@ The harness models one active synthetic target window. Recovery has no target wr
 
 In `A10-delayed-commit`, channel barriers guaranteed the observer recorded `UNKNOWN / open_window` while the writer held an uncommitted insert; after commit and seal, a second recovery sweep recorded `CONFIRMED / exact_change` (1 send, 1 grader row, version 5 replay match). `A12-A13` confirmed both `ww_fixture` and `ww_background` hit `55P03` against a held seal lock and `44000` after seal commit, and left zero ghost counts after rollback. `A14` confirmed window rotation with an identical handle and sealed exact note still yields `UNKNOWN / observation_unavailable`. `A18` verified byte-identical JSON across pages for masked internal vs public worlds (both visibility-only and visibility+attribution masks).
 
-The stale-generation lease fencing test remains in `db/test-review.sql` (inside a rolled-back owner transaction). WW-12 was verified locally against working-tree changes on top of commit `25997ba`; no remote push or GitHub Actions run has been executed for WW-12.
+The stale-generation lease fencing test originally lived only in `db/test-review.sql` (inside a rolled-back owner transaction); see [WW-14 review fixes](#ww-14-review-fixes) for the subsequent two-connection `db/fence-checks.sh` verification. WW-12 was originally verified locally on top of commit `25997ba` and later merged in `200c888`.
 
 ## WW-13 · Scoped operator API
 
@@ -182,7 +182,7 @@ The stale-generation lease fencing test remains in `db/test-review.sql` (inside 
 | Docker Compose PostgreSQL 17 | `make db-check` | 1 fresh volume passed `TestOperatorAPI` (`0.40s`), `TestAttributionAndFinality` (`4.12s`), `TestCrashRecovery` (`4.42s`), and SQL assertions (demo: 1 decision, watermark 3; foreign: 0 decisions, watermark 2) |
 | Isolated guest PostgreSQL 17.12 | `make db-isolated` | 2 fresh clusters passed `TestOperatorAPI` (`3.91s` and `1.61s`), `TestAttributionAndFinality` (`7.04s` each), `WW_GUEST_OK`, and `walkthrough.mjs` verified parity across both runs |
 
-No operator route is registered as an MCP tool, and SSE streaming (`GET /api/v1/runs/{run}/events`) remains reserved for WW-15 (returns `404`). Commit `200c888` passed both [branch CI #52225359835](https://github.com/dehuixu2002/WriteWitness/actions/runs/52225359835) and [main CI #52225643558](https://github.com/dehuixu2002/WriteWitness/actions/runs/52225643558) across two fresh Compose volumes each.
+No operator route is registered as an MCP tool. At WW-13 delivery, SSE streaming (`GET /api/v1/runs/{run}/events`) was reserved for WW-15 (returned `404`); see [WW-15](#ww-15--bounded-sse-status-stream-and-backfill) for the implemented stream. Commit `200c888` passed both [branch CI #52225359835](https://github.com/dehuixu2002/WriteWitness/actions/runs/52225359835) and [main CI #52225643558](https://github.com/dehuixu2002/WriteWitness/actions/runs/52225643558) across two fresh Compose volumes each.
 
 ## WW-14 · Operator approval interaction
 
@@ -219,11 +219,29 @@ Real Chromium rendering, responsive screenshots, and screen-reader speech output
 | Docker Compose PostgreSQL 17 | 2× fresh `make db-smoke` + `scripts/verify-ci-runs.mjs` | Both runs pass (`TestOperatorAPI` `1.04s`/`1.39s`, `TestAttributionAndFinality` `4.09s`/`4.15s`, `TestCrashRecovery` `4.35s`/`4.45s`, `fencing:2`, `liveTS:2`, 32 snapshots replayed) covering real TCP backfill from `Last-Event-ID: <stream>:2` to `review.approved`/`review.denied` seq `3`, foreign `stream_changed` isolation, `ww14-65` `snapshot_truncated` reset, and logout stream termination |
 | Isolated guest PostgreSQL 17.12 | `make db-isolated` + `scripts/walkthrough.mjs` | `WW_GUEST_OK`: both fresh clusters pass (`TestOperatorAPI` `5.90s`/`3.91s`, `TestAttributionAndFinality` `6.91s`/`6.93s`, `TestCrashRecovery` `6.95s`/`6.71s`) and 2×16 walkthrough parity |
 
-WW-14 review fixes and WW-15 are verified locally on top of `200c888` (uncommitted; no remote push or hosted CI run yet for WW-15). Real Chromium `ReadableStream`/SSE behavior, multi-tab browser rendering, and screen-reader speech output remain untested.
+WW-14 review fixes and WW-15 merged in `2e71a3e`, passing [branch CI #52238311780](https://github.com/dehuixu2002/WriteWitness/actions/runs/52238311780) (`2m55s`) and [main CI #52238727971](https://github.com/dehuixu2002/WriteWitness/actions/runs/52238727971) (`2m24s`).
+
+## WW-15 review fixes · Recovery convergence and atomic pagination
+
+A post-`2e71a3e` review reproduced four gaps (saved locally before fixing):
+
+1. **Snapshot convergence & write gating (P1)**: After `seq 12 → batch 13 → snapshot 503`, `Last-Event-ID` jumped to `:13` while the UI remained at `seq 12` with `Approve once` and `Reject` enabled. `stream.ts` now splits `appliedCursor` (used for `Last-Event-ID`) from `pendingCursor` and marks `needsSync` until a matching complete snapshot catches up; `main.tsx` disables writes whenever `needsSync` is true, coalesces bursts through a single in-flight refresh (fixing a dropped follow-up when `doRefresh` called `scheduleRefresh` before `.finally()` cleared `refreshInFlight`), retries autonomously on open heartbeat streams and reconnects with capped backoff, and pauses at `sync_failed` after 4 failures for manual recovery.
+2. **Truncation & late-response invalidation (P1)**: A stalled snapshot resolved after SSE `snapshot_truncated` resurrected the 5-item queue under the paused warning banner. All truncation sources (SSE reset, HTTP `409`, incomplete snapshot) now route through `handleTruncated`, bumping `snapSeq`, `detailSeq`, and `streamEpoch` and aborting active streams so late responses and stale `401` errors after sign-out/re-login cannot alter current state.
+3. **Atomic event group pagination (P1)**: `3..34` ending in `readback.observed` split away from `35: verdict.CONFIRMED` across the 32-row page boundary. `sse.go` now trims trailing incomplete groups (`proposal.created + policy.review_required`, `readback.observed + verdict.*`, and trailing `verdict.UNKNOWN` on non-final pages where `review.required` may follow), re-reads from the last emitted sequence, emits `mid_group_cursor` when resuming inside a group, and emits `group_boundary_error` on broken groups or zero-progress pages without raising the 32-row cap.
+4. **SSE framing, validation & live TS contract (P2)**: `subscribeRunEvents` now normalizes LF/CRLF/CR across chunks, decodes split UTF-8, discards unterminated EOF blocks, enforces `text/event-stream`, validates payload fields, caps frame buffers at 256 KiB, and honors `Retry-After` on `429`/`503`. `web/test/operator-live.test.mjs` now subscribes directly via `subscribeRunEvents` across two distinct `ww_reviewer` logins against `TestOperatorAPILiveServe`, asserting live `batch` delivery (`seq 3`), reconnect backfill parity with `fetchSnapshot`, and real `65`-item `snapshot_truncated` reset without extra writes.
+
+| Layer | Suite | Verified result |
+|---|---|---|
+| Go SSE pagination & race | `internal/operatorapi` | `TestSSEAtomicBatchPaginationAndMidGroupResets` passed 3/3 (`0.07s` each); full package `-race` passed (`1.355s`); `go vet -tags dbintegration ./...` passed |
+| Web unit & `jsdom` | `web/test/*.test.mjs` | 19 pass, 0 fail, 1 skip (`operator-live.test.mjs` runs in Compose); 3× repeats passed for `stream.test.mjs` (2/2) and `operator.test.mjs` (16/16) covering reconnect, open-heartbeat, persistent `503`, late truncation, late `401`, burst coalescing, and `429 Retry-After` pause cancel |
+| Docker Compose PostgreSQL 17 | 2× fresh `make db-smoke` + `scripts/verify-ci-runs.mjs` + `make walkthrough` | `verify-ci-runs.mjs`: 2 agreeing runs, 32 snapshots replayed, `operatorAPI:2, attribution:2, recovery:2, fencing:2, liveTS:2` (`TestOperatorAPI` `0.98s`/`1.04s`, live TS SSE contract executed in both runs); `make walkthrough` passed 16/16 |
+| Isolated guest PostgreSQL 17.12 | `make db-isolated` + `scripts/walkthrough.mjs` | `WW_GUEST_OK`: both fresh clusters passed (`TestOperatorAPI` `5.53s`/`1.93s`, `TestAttributionAndFinality` `6.79s`/`7.15s`, `TestCrashRecovery` `7.41s`/`7.43s`) and 2×16 parity |
+
+Real Chromium rendering, multi-tab browser SSE behavior, and screen-reader speech output remain untested.
 
 ## Reproduction
 
-- `make validate db-config` passed, including Go module verification, vet (`-tags dbintegration`), the race detector, nine embedded PostgreSQL checks, TypeScript, both single-file builds (`web/dist/index.html` and `web/dist-operator/operator.html`), `web/test/*.test.mjs` (11 pass, 1 skip), `db/test-select-runner.sh`, and `scripts/walkthrough.test.mjs` (3/3).
-- `go test -race -v -count=1 ./internal/operatorapi` (6/6) and `node --test web/test/operator.test.mjs` (9/9) passed after increasing the live-reconnect `waitFor` margin.
-- Two fresh `make db-smoke` runs verified by `node scripts/verify-ci-runs.mjs .local/ww15-summary.txt` passed (`operatorAPI:2`, `attribution:2`, `recovery:2`, `fencing:2`, `liveTS:2`, 32 snapshots).
-- `make db-isolated` passed both fresh PostgreSQL 17.12 guest clusters (`WW_GUEST_OK`) and `node scripts/walkthrough.mjs .local/ww15-isolated.log` confirmed 2×16 parity.
+- `go test -race -count=3 -v -run '^TestSSEAtomicBatchPaginationAndMidGroupResets$' ./internal/operatorapi`, `go test -race -count=1 ./internal/operatorapi`, and `go vet -tags dbintegration ./...` passed.
+- `make validate db-config`, `make web-build` (after the `refreshInFlight` fix; 19 pass, 0 fail, 1 skip), 3× `node --test web/test/stream.test.mjs`, and 3× `node --test web/test/operator.test.mjs` (16/16) passed.
+- Two fresh `make db-smoke` runs verified by `node scripts/verify-ci-runs.mjs .local/ww15-fix/summary.txt` passed (`operatorAPI:2`, `attribution:2`, `recovery:2`, `fencing:2`, `liveTS:2`, 32 snapshots), and `make walkthrough` passed 16/16.
+- `make db-isolated` passed both fresh PostgreSQL 17.12 guest clusters (`WW_GUEST_OK`) and `node scripts/walkthrough.mjs .local/ww15-fix/isolated.log` confirmed 2×16 parity.
