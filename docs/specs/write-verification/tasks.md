@@ -2,7 +2,7 @@
 
 The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-01/WW-02. WW-14 built the operator console (`web/dist-operator/operator.html`); WW-15 added the bounded SSE stream (`GET /api/v1/runs/{run}/events`); WW-16 added the standalone read-only evidence timeline (`web/dist-timeline/timeline.html`); WW-17 added the blinded verifier mutation suite (`internal/mutation`, `ww mutate`); WW-18 packaged the loopback six-minute demo (`make demo-lab`, `docs/demo.md`); WW-19 added the single-pass PR regression report (`make verify-report`, `internal/report`).
 
-See the [validation record](../../validation.md). The next planned items are WW-20 (P1) and WW-22 (P0). WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-suite` (branched from `main @ 60914f5`), WW-19 fixes plus WW-20 through WW-25 are implemented: WW-20/22/23/24 pass local acceptance; WW-21 (Gemini CLI handshake `PASS`, interactive LLM calls `UNTESTED`) and WW-25 (scripted baseline `PASS`, real local model `SKIPPED / UNTESTED`) stay unchecked pending external prerequisites. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
