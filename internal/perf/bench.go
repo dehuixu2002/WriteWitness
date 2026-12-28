@@ -89,6 +89,9 @@ type CellSpec struct {
 
 type CellResult struct {
 	Mode                     string         `json:"mode"`
+	Status                   string         `json:"status"` // "pass" | "invalid" | "fail"
+	ErrorReason              string         `json:"errorReason,omitempty"`
+	DurabilityTier           string         `json:"durabilityTier"` // "none" | "fsync_append" (local file, NOT PG WAL)
 	PayloadB                 int            `json:"payloadBytes"`
 	Clients                  int            `json:"clients"`
 	RateOpsSec               int            `json:"rateOpsSec"`
@@ -101,6 +104,8 @@ type CellResult struct {
 	Offered                  int64          `json:"offered"`
 	Started                  int64          `json:"started"`
 	Completed                int64          `json:"completed"`
+	TargetEffects            int64          `json:"targetEffects"`
+	JournalErrors            int64          `json:"journalErrors"`
 	DistinctSuccessOpsPerSec float64        `json:"distinctSuccessOpsPerSec"`
 	DurableEventsPerSec      float64        `json:"durableEventsPerSec"`
 	MissedArrivals           int64          `json:"missedArrivals"`
@@ -114,7 +119,7 @@ type CellResult struct {
 	PolicyLatency            LatencySummary `json:"policyLatencyUs"`
 	LockWaitLatency          LatencySummary `json:"lockWaitLatencyUs"`
 	CommitLatency            LatencySummary `json:"commitLatencyUs"`
-	SDKLatency               LatencySummary `json:"sdkLatencyUs"`
+	JSONRoundtripLatency     LatencySummary `json:"jsonRoundtripLatencyUs"`
 	ReadbackLatency          LatencySummary `json:"readbackLatencyUs"`
 	CPUSec                   float64        `json:"cpuSec"`
 	WallSec                  float64        `json:"wallSec"`
@@ -144,6 +149,8 @@ type FullPlanSummary struct {
 type Report struct {
 	Schema      string          `json:"schema"`
 	Mode        string          `json:"mode"` // "smoke" | "plan" | "full"
+	Status      string          `json:"status"` // "pass" | "invalid" | "fail"
+	ExitCode    int             `json:"exitCode"`
 	HarnessKind string          `json:"harnessKind"`
 	Env         EnvLock         `json:"env"`
 	Targets     FrozenTargets   `json:"frozenTargets"`
@@ -274,52 +281,67 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 		},
 	}
 	var (
-		claimMu sync.Mutex
-		claimed = make(map[int64]bool)
-		jMu     sync.Mutex
-		jf      *os.File
+		claimMu       sync.Mutex
+		claimed       = make(map[int64]bool)
+		targetMu      sync.Mutex
+		targetNotes   = make(map[int64]string)
+		jMu           sync.Mutex
+		jf            *os.File
+		journalOpenEr error
 	)
-	if spec.Mode == "claim_audit" || spec.Mode == "full_verification" {
+	needsJournal := spec.Mode == "claim_audit" || spec.Mode == "full_verification"
+	durTier := "none"
+	if needsJournal {
+		durTier = "fsync_append"
 		f, err := os.OpenFile(journalPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err == nil {
+		if err != nil {
+			journalOpenEr = err
+		} else {
 			jf = f
-			defer jf.Close()
 		}
 	}
 
 	polRev := pol.Simulate().Revision
-	execOne := func(id int64, enqueueAt time.Time) (timingSample, bool, bool) {
+	const reqTimeout = 2 * time.Second
+	execOne := func(id int64, enqueueAt time.Time, measureTarget bool) (timingSample, bool, bool, bool, bool) {
+		// Returns: (sample, ok, transportErr, timedOut, journalErr)
 		start := time.Now()
 		ts := timingSample{queueUs: float64(start.Sub(enqueueAt).Nanoseconds()) / 1e3}
 		if spec.Mode == "noop_driver" {
 			ts.totalUs = float64(time.Since(enqueueAt).Nanoseconds()) / 1e3
-			return ts, true, false
+			return ts, true, false, false, false
 		}
-		// Wire JSON roundtrip for proxy modes.
+		if needsJournal && journalOpenEr != nil {
+			return ts, false, true, false, true
+		}
+		if time.Since(enqueueAt) > reqTimeout {
+			return ts, false, false, true, false
+		}
+		// In-process JSON marshal/unmarshal (NOT real MCP stdio SDK roundtrip).
 		if spec.Mode != "direct_fixture" {
 			t0 := time.Now()
 			req := map[string]any{"opId": id, "ticket": "T-42", "visibility": "internal", "body": body}
 			b, err := json.Marshal(req)
 			if err != nil {
-				return ts, false, true
+				return ts, false, true, false, false
 			}
 			var decoded map[string]any
 			if err := json.Unmarshal(b, &decoded); err != nil {
-				return ts, false, true
+				return ts, false, true, false, false
 			}
 			ts.sdkUs = float64(time.Since(t0).Nanoseconds()) / 1e3
 		}
 		// Policy evaluation.
-		if spec.Mode == "policy_only" || spec.Mode == "claim_audit" || spec.Mode == "full_verification" {
+		if spec.Mode == "policy_only" || needsJournal {
 			t0 := time.Now()
 			d := pol.Evaluate(polRev, policy.Input{Action: policy.Write, Role: "assistant", Target: "T-42", Visibility: "internal"})
 			ts.policyUs = float64(time.Since(t0).Nanoseconds()) / 1e3
 			if d.Effect == policy.Deny {
-				return ts, false, false
+				return ts, false, false, false, false
 			}
 		}
-		// Single-claim lock + durable journal append.
-		if spec.Mode == "claim_audit" || spec.Mode == "full_verification" {
+		// Single-claim lock + fsync-backed local JSONL append.
+		if needsJournal {
 			t0 := time.Now()
 			claimMu.Lock()
 			dup := claimed[id]
@@ -329,20 +351,28 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 			claimMu.Unlock()
 			ts.lockWaitUs = float64(time.Since(t0).Nanoseconds()) / 1e3
 			if dup {
-				return ts, false, false
+				return ts, false, false, false, false
 			}
 			t1 := time.Now()
-			if jf != nil {
-				line := fmt.Sprintf("{\"op\":%d,\"ev\":\"claim.committed\",\"bytes\":%d}\n", id, spec.PayloadB)
-				jMu.Lock()
-				_, werr := jf.WriteString(line)
-				jMu.Unlock()
-				if werr != nil {
-					return ts, false, true
-				}
-				ts.durableEv = 1
+			line := fmt.Sprintf("{\"op\":%d,\"ev\":\"claim.committed\",\"bytes\":%d}\n", id, spec.PayloadB)
+			jMu.Lock()
+			_, werr := jf.WriteString(line)
+			var serr error
+			if werr == nil {
+				serr = jf.Sync()
 			}
+			jMu.Unlock()
+			if werr != nil || serr != nil {
+				return ts, false, true, false, true
+			}
+			ts.durableEv = 1
 			ts.commitUs = float64(time.Since(t1).Nanoseconds()) / 1e3
+		}
+		// Same verifiable target write executed across direct_fixture and all non-noop modes.
+		if measureTarget {
+			targetMu.Lock()
+			targetNotes[id] = body
+			targetMu.Unlock()
 		}
 		// Read-only closed verification pass.
 		if spec.Mode == "full_verification" {
@@ -363,46 +393,49 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 			}
 			raw, err := json.Marshal(in)
 			if err != nil {
-				return ts, false, true
+				return ts, false, true, false, false
 			}
 			decIn, err := verify.Decode(bytes.NewReader(raw))
 			if err != nil {
-				return ts, false, true
+				return ts, false, true, false, false
 			}
 			res, err := contract.Evaluate(decIn)
 			ts.readbackUs = float64(time.Since(t0).Nanoseconds()) / 1e3
 			if err != nil || res.Verdict != verify.Confirmed {
-				return ts, false, true
+				return ts, false, true, false, false
 			}
-			if jf != nil {
-				jMu.Lock()
-				_, werr := jf.WriteString(fmt.Sprintf("{\"op\":%d,\"ev\":\"verdict.CONFIRMED\"}\n", id))
-				jMu.Unlock()
-				if werr == nil {
-					ts.durableEv++
-				}
+			jMu.Lock()
+			_, werr := jf.WriteString(fmt.Sprintf("{\"op\":%d,\"ev\":\"verdict.CONFIRMED\"}\n", id))
+			var serr error
+			if werr == nil {
+				serr = jf.Sync()
 			}
+			jMu.Unlock()
+			if werr != nil || serr != nil {
+				return ts, false, true, false, true
+			}
+			ts.durableEv++
 		}
 		ts.totalUs = float64(time.Since(enqueueAt).Nanoseconds()) / 1e3
-		return ts, true, false
+		return ts, true, false, false, false
 	}
 
-	// Warmup phase (unmeasured unless spec.Cold).
-	if !spec.Cold && spec.Warmup > 0 {
+	// Warmup phase (unmeasured unless spec.Cold; skip if journal failed to open).
+	if !spec.Cold && spec.Warmup > 0 && journalOpenEr == nil {
 		wEnd := time.Now().Add(spec.Warmup)
 		var wid int64
 		for time.Now().Before(wEnd) {
 			wid--
-			_, _, _ = execOne(wid, time.Now())
+			_, _, _, _, _ = execOne(wid, time.Now(), false)
 		}
 	}
 
 	// Measured fixed-arrival phase (open-loop, bounded queue).
 	var (
-		offered, started, completed, dropped, missed, bizReject, transErr, durableEv atomic.Int64
-		mu                                                                           sync.Mutex
-		samples                                                                      []timingSample
-		qDepths                                                                      []float64
+		offered, started, completed, dropped, missed, bizReject, transErr, timeouts, jErrs, durableEv atomic.Int64
+		mu                                                                                            sync.Mutex
+		samples                                                                                       []timingSample
+		qDepths                                                                                       []float64
 	)
 	jobs := make(chan taskJob, spec.QueueCap)
 	var wg sync.WaitGroup
@@ -412,8 +445,13 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 			defer wg.Done()
 			for j := range jobs {
 				started.Add(1)
-				ts, ok, tErr := execOne(j.id, j.enqueuedAt)
-				if tErr {
+				ts, ok, tErr, timedOut, jErr := execOne(j.id, j.enqueuedAt, true)
+				if jErr {
+					jErrs.Add(1)
+				}
+				if timedOut {
+					timeouts.Add(1)
+				} else if tErr {
 					transErr.Add(1)
 				} else if !ok {
 					bizReject.Add(1)
@@ -458,9 +496,37 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 	close(jobs)
 	wg.Wait()
 	wallSec := time.Since(wallStart).Seconds()
+	var closeErr error
+	if jf != nil {
+		closeErr = jf.Close()
+	}
 	cpu1, rss1 := readRusage()
 	if wallSec <= 0 {
 		wallSec = 1e-9
+	}
+
+	targetMu.Lock()
+	effects := int64(len(targetNotes))
+	targetMu.Unlock()
+
+	status := "pass"
+	errReason := ""
+	switch {
+	case journalOpenEr != nil:
+		status = "invalid"
+		errReason = "journal_open_failed"
+	case closeErr != nil:
+		status = "invalid"
+		errReason = "journal_close_failed"
+	case jErrs.Load() > 0:
+		status = "fail"
+		errReason = "journal_write_or_sync_failed"
+	case spec.Mode != "noop_driver" && effects != completed.Load():
+		status = "fail"
+		errReason = "target_effect_count_mismatch"
+	case needsJournal && completed.Load() > 0 && durableEv.Load() == 0:
+		status = "invalid"
+		errReason = "zero_durable_events_recorded"
 	}
 
 	tot := make([]float64, 0, len(samples))
@@ -483,28 +549,30 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 	cpuDiff := math.Max(0, cpu1-cpu0)
 
 	return CellResult{
-		Mode: spec.Mode, PayloadB: spec.PayloadB, Clients: spec.Clients, RateOpsSec: spec.RateOpsSec,
+		Mode: spec.Mode, Status: status, ErrorReason: errReason, DurabilityTier: durTier,
+		PayloadB: spec.PayloadB, Clients: spec.Clients, RateOpsSec: spec.RateOpsSec,
 		Repeat: spec.Repeat, Cold: spec.Cold, Anchor: spec.Anchor,
 		WarmupMs: spec.Warmup.Milliseconds(), MeasureMs: spec.Measure.Milliseconds(), QueueCap: spec.QueueCap,
 		Offered: offered.Load(), Started: started.Load(), Completed: completed.Load(),
+		TargetEffects: effects, JournalErrors: jErrs.Load(),
 		DistinctSuccessOpsPerSec: math.Round((float64(completed.Load())/wallSec)*100) / 100,
 		DurableEventsPerSec:      math.Round((float64(durableEv.Load())/wallSec)*100) / 100,
 		MissedArrivals:           missed.Load(), DroppedOrRejected: dropped.Load(),
-		Timeouts: 0, BusinessRejects: bizReject.Load(), UnplannedTransportErrors: transErr.Load(),
-		QueueDepthP95:   qSummary.P95Us,
-		TotalLatency:    summarizeUs(tot),
-		QueueLatency:    summarizeUs(que),
-		PolicyLatency:   summarizeUs(polL),
-		LockWaitLatency: summarizeUs(lck),
-		CommitLatency:   summarizeUs(com),
-		SDKLatency:      summarizeUs(sdk),
-		ReadbackLatency: summarizeUs(rdb),
-		CPUSec:          math.Round(cpuDiff*10000) / 10000,
-		WallSec:         math.Round(wallSec*10000) / 10000,
-		CPUCores:        math.Round((cpuDiff/wallSec)*1000) / 1000,
-		MaxRSSBytes:     rss1,
-		Layers:          ModeLayers(spec.Mode),
-		ReproCommand:    fmt.Sprintf("bin/ww perf --mode smoke --out-dir artifacts/perf # cell=%s payload=%dB clients=%d rate=%d/s r=%d", spec.Mode, spec.PayloadB, spec.Clients, spec.RateOpsSec, spec.Repeat),
+		Timeouts: timeouts.Load(), BusinessRejects: bizReject.Load(), UnplannedTransportErrors: transErr.Load(),
+		QueueDepthP95:        qSummary.P95Us,
+		TotalLatency:         summarizeUs(tot),
+		QueueLatency:         summarizeUs(que),
+		PolicyLatency:        summarizeUs(polL),
+		LockWaitLatency:      summarizeUs(lck),
+		CommitLatency:        summarizeUs(com),
+		JSONRoundtripLatency: summarizeUs(sdk),
+		ReadbackLatency:      summarizeUs(rdb),
+		CPUSec:               math.Round(cpuDiff*10000) / 10000,
+		WallSec:              math.Round(wallSec*10000) / 10000,
+		CPUCores:             math.Round((cpuDiff/wallSec)*1000) / 1000,
+		MaxRSSBytes:          rss1,
+		Layers:               ModeLayers(spec.Mode),
+		ReproCommand:         fmt.Sprintf("bin/ww perf --mode smoke --out-dir artifacts/perf # cell=%s payload=%dB clients=%d rate=%d/s r=%d", spec.Mode, spec.PayloadB, spec.Clients, spec.RateOpsSec, spec.Repeat),
 	}
 }
 
@@ -566,7 +634,9 @@ func Run(opts Options) (Report, error) {
 	rep := Report{
 		Schema:      ReportSchema,
 		Mode:        opts.Mode,
-		HarnessKind: "in_process_synthetic_fixture",
+		Status:      "pass",
+		ExitCode:    0,
+		HarnessKind: "in_process_synthetic_micro_harness",
 		Env: EnvLock{
 			GoVersion: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH, NumCPU: runtime.NumCPU(),
 			SourceSHA: sha, DirtyTree: opts.DirtyTree,
@@ -630,18 +700,27 @@ func Run(opts Options) (Report, error) {
 		specs = append(specs, CellSpec{Mode: "full_verification", PayloadB: 512, Clients: clients, RateOpsSec: rate, Repeat: 1, Warmup: warm, Measure: meas})
 		specs = append(specs, CellSpec{Mode: "direct_fixture", PayloadB: 256, Clients: clients, RateOpsSec: rate, Repeat: 2, Anchor: true, Warmup: warm, Measure: meas})
 	} else {
-		// Full 8.5 matrix (explicit opt-in; ~5.6 hours wall time).
+		// Full 8.5 matrix (explicit opt-in; ~5.63 hours wall time) with interleaved mode order + anchor repeat.
 		for _, payload := range FullPayloads {
 			for _, clients := range FullClients {
 				for _, rate := range FullRates {
 					for r := 1; r <= FullRepeats; r++ {
-						for _, m := range Modes {
+						order := Modes
+						if r%2 == 0 {
+							order = slices.Clone(Modes)
+							slices.Reverse(order)
+						}
+						for _, m := range order {
 							specs = append(specs, CellSpec{
 								Mode: m, PayloadB: payload, Clients: clients, RateOpsSec: rate, Repeat: r,
 								Warmup: FullWarmupSec * time.Second, Measure: FullMeasureSec * time.Second,
 							})
 						}
 					}
+					specs = append(specs, CellSpec{
+						Mode: "direct_fixture", PayloadB: payload, Clients: clients, RateOpsSec: rate, Repeat: FullRepeats, Anchor: true,
+						Warmup: FullWarmupSec * time.Second, Measure: FullMeasureSec * time.Second,
+					})
 				}
 			}
 		}
@@ -649,7 +728,15 @@ func Run(opts Options) (Report, error) {
 
 	for i, sp := range specs {
 		jPath := filepath.Join(tmpDir, fmt.Sprintf("journal-%d.jsonl", i))
-		rep.Cells = append(rep.Cells, RunCell(sp, pol, jPath))
+		c := RunCell(sp, pol, jPath)
+		if c.Status == "invalid" {
+			rep.Status = "invalid"
+			rep.ExitCode = 2
+		} else if c.Status == "fail" && rep.Status == "pass" {
+			rep.Status = "fail"
+			rep.ExitCode = 1
+		}
+		rep.Cells = append(rep.Cells, c)
 	}
 	rep.Micro = runMicros(pol, tmpDir)
 	return rep, nil

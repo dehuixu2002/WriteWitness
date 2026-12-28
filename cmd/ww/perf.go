@@ -45,7 +45,10 @@ func runPerf(args []string, out io.Writer) error {
 	if err := perf.WriteReport(outDir, rep); err != nil {
 		return exitError{code: 2, msg: "failed to write perf report"}
 	}
-	fmt.Fprintf(out, "perf mode=%s cells=%d micro=%d full_plan=%d_cells_%.2fh out=%s\n",
-		rep.Mode, len(rep.Cells), len(rep.Micro), rep.FullPlan.Cells, rep.FullPlan.TotalEstimatedHours, outDir)
+	fmt.Fprintf(out, "perf mode=%s status=%s cells=%d micro=%d full_plan=%d_cells_%.2fh out=%s\n",
+		rep.Mode, rep.Status, len(rep.Cells), len(rep.Micro), rep.FullPlan.Cells, rep.FullPlan.TotalEstimatedHours, outDir)
+	if rep.ExitCode != 0 {
+		return exitError{code: rep.ExitCode, msg: "perf benchmark invalid or failed"}
+	}
 	return nil
 }

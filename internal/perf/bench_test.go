@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"writewitness.local/ww/internal/perf"
+	"writewitness.local/ww/internal/policy"
 )
 
 func TestPerfSmokeAccountingAndDescriptiveLabels(t *testing.T) {
@@ -39,8 +40,15 @@ func TestPerfSmokeAccountingAndDescriptiveLabels(t *testing.T) {
 		if c.TotalLatency.Samples < perf.DescriptiveThreshold && c.TotalLatency.Confidence != "descriptive" {
 			t.Fatalf("cell %s under 10k samples must be labeled descriptive, got %q", c.Mode, c.TotalLatency.Confidence)
 		}
-		if c.Completed == 0 || c.BusinessRejects != 0 || c.UnplannedTransportErrors != 0 {
-			t.Fatalf("cell %s expected healthy completed ops without rejects/errors: completed=%d rejects=%d err=%d", c.Mode, c.Completed, c.BusinessRejects, c.UnplannedTransportErrors)
+		if c.Completed == 0 || c.BusinessRejects != 0 || c.UnplannedTransportErrors != 0 || c.Status != "pass" {
+			t.Fatalf("cell %s expected healthy completed ops without rejects/errors: status=%s completed=%d rejects=%d err=%d reason=%s",
+				c.Mode, c.Status, c.Completed, c.BusinessRejects, c.UnplannedTransportErrors, c.ErrorReason)
+		}
+		if c.Mode != "noop_driver" && c.TargetEffects != c.Completed {
+			t.Fatalf("cell %s targetEffects=%d != completed=%d", c.Mode, c.TargetEffects, c.Completed)
+		}
+		if (c.Mode == "claim_audit" || c.Mode == "full_verification") && (c.DurabilityTier != "fsync_append" || c.DurableEventsPerSec <= 0) {
+			t.Fatalf("cell %s must record fsync-backed durable events: tier=%s durable=%.2f", c.Mode, c.DurabilityTier, c.DurableEventsPerSec)
 		}
 	}
 	if rep.Env.DBContainerRSS[:3] != "N/A" || rep.Env.EventToUI[:3] != "N/A" {
@@ -48,5 +56,23 @@ func TestPerfSmokeAccountingAndDescriptiveLabels(t *testing.T) {
 	}
 	if err := perf.WriteReport(filepath.Join(t.TempDir(), "perf"), rep); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPerfUnwritableJournalFailsClosed(t *testing.T) {
+	pol, err := policy.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"claim_audit", "full_verification"} {
+		// Pass a directory itself so opening the journal file fails deterministically.
+		c := perf.RunCell(perf.CellSpec{
+			Mode: mode, PayloadB: 256, Clients: 1, RateOpsSec: 20, Repeat: 1,
+			Measure: 110 * time.Millisecond,
+		}, pol, t.TempDir())
+		if c.Status == "pass" || c.Completed != 0 || c.UnplannedTransportErrors == 0 {
+			t.Fatalf("mode %s MUST fail closed when journal cannot open: status=%q completed=%d errors=%d durable=%.2f reason=%q",
+				mode, c.Status, c.Completed, c.UnplannedTransportErrors, c.DurableEventsPerSec, c.ErrorReason)
+		}
 	}
 }
