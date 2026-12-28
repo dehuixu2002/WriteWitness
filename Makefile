@@ -14,7 +14,7 @@ GO := go
 endif
 export npm_config_cache := $(LOCAL)/npm
 
-.PHONY: help build test race demo demo-lab demo-lab-stop demo-lab-reset verify-report policy-replay-test host-contract web-build dev validate db-config
+.PHONY: help build test race demo demo-lab demo-lab-stop demo-lab-reset verify-report policy-replay-test host-contract bench-fault-smoke bench-fault web-build dev validate db-config
 help:
 	@echo "make walkthrough  Exercise review, MCP writes and PostgreSQL readback"
 	@echo "make demo       Run nine synthetic MCP experiments and refresh the report"
@@ -24,6 +24,8 @@ help:
 	@echo "make verify-report   Run WW-19 single-pass PR regression gate (JSON, JUnit XML, Markdown)"
 	@echo "make policy-replay-test  Run WW-20 offline stateful policy replay suite"
 	@echo "make host-contract       Run WW-21 SDK MCP host contract tests (not a live LLM host run)"
+	@echo "make bench-fault-smoke   Run WW-22 seeded 240-slot semantic matrix + 12 barrier SIGKILL smoke"
+	@echo "make bench-fault         Run WW-22 full 240-slot matrix + 120 barrier SIGKILL trials"
 	@echo "make test       Verify modules, run integration tests and vet Go code"
 	@echo "make race       Run the Go race detector"
 	@echo "make web-build  Build and test an offline HTML report"
@@ -67,6 +69,12 @@ policy-replay-test: build
 
 host-contract: build
 	WW_CLI_BIN="$(CURDIR)/bin/ww" "$(GO)" test -race -v -count=1 ./internal/hostcontract
+
+bench-fault-smoke: build
+	bin/ww fault-matrix --mode smoke --seed 20261228 --out-dir artifacts/fault-matrix
+
+bench-fault: build
+	bin/ww fault-matrix --mode full --seed 20261228 --out-dir artifacts/fault-matrix-full
 
 demo: build
 	@set -eu; tmp=$$(mktemp web/src/report.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \

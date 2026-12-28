@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"writewitness.local/ww/internal/faultmatrix"
 	"writewitness.local/ww/internal/lab"
 	"writewitness.local/ww/internal/mutation"
 	"writewitness.local/ww/internal/policy"
@@ -27,6 +28,14 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	}
 	if len(args) > 0 && (args[0] == "review" || args[0] == "decide" || args[0] == "acknowledge") {
 		return operator(args, out)
+	}
+	if len(args) == 4 && args[0] == "_fault_barrier" {
+		conc := 1
+		fmt.Sscanf(args[3], "%d", &conc)
+		return faultmatrix.RunBarrierChild(args[1], args[2], conc)
+	}
+	if len(args) >= 1 && args[0] == "fault-matrix" {
+		return runFaultMatrix(args[1:], out)
 	}
 	if len(args) == 1 && args[0] == "host-stdio" {
 		return serveHostStdio(context.Background())
@@ -145,7 +154,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return enc.Encode(result)
 		}
 	}
-	return fmt.Errorf("usage: ww check < input.json | ww replay < history.json | ww mutate | ww verify-report [--out-dir DIR] [--source SRC] [--revision REV] | ww policy-replay --candidate PATH [--facts PATH] [--baseline PATH] [--format json|table] | ww host-stdio | ww demo | ww demo-serve | ww demo-health | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww recover WORKSPACE RUN | ww review HANDLE | ww acknowledge HANDLE VERSION | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
+	return fmt.Errorf("usage: ww check < input.json | ww replay < history.json | ww mutate | ww verify-report [--out-dir DIR] [--source SRC] [--revision REV] | ww policy-replay --candidate PATH [--facts PATH] [--baseline PATH] [--format json|table] | ww host-stdio | ww fault-matrix [--mode smoke|full] [--seed N] [--out-dir DIR] | ww demo | ww demo-serve | ww demo-health | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww recover WORKSPACE RUN | ww review HANDLE | ww acknowledge HANDLE VERSION | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
 }
 type exitError struct {
 	code int

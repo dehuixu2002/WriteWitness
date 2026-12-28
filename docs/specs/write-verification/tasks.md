@@ -182,10 +182,11 @@ See the [validation record](../../validation.md). The next planned items are WW-
 
 ## Week 8
 
-- [ ] 22. WW-22 · Run a blinded fault matrix
+- [x] 22. WW-22 · Run a blinded fault matrix
   - Create seeded matrix, finite deadlines, supervised kills, fresh namespaces, oracle comparison and per-case reason codes.
   - Acceptance — The run produces raw counts for every expected cell and accounts for invalid or unresolved trials.
   - Test — Run an intentional false pass and a broken oracle control. Check no labels, fault switches or privileged data reach the verifier.
+  - Evidence — `internal/faultmatrix` + `cmd/ww/fault_matrix.go` (`ww fault-matrix`, `make bench-fault-smoke` / `make bench-fault`) pass `225/240` scorable semantic cells (`15` incompatible excluded, `0/200` false confirmations, `0/70` missed conflicts, 4×4 confusion diagonal `25/70/125/5`, zero leaked keys over anonymous `os.Pipe()` with token-keyed `predictions.jsonl` persisted before oracle join). Isolated `D0/D1/D2` controls and `C11` early-read negative controls pass. Subprocess `SIGKILL` barriers (`temp+fsync+rename` durable-file model, distinct from real PostgreSQL 17 tests in `make db-isolated` / `make db-smoke`) pass `12/12` (smoke) and `120/120` (full) with `0` extra sends.
   - P0 · 6 h · Requires WW-11, WW-12, WW-17, WW-19
   - _Requirements: 7.3, 7.5, 9.2, 9.3_
 
