@@ -8,6 +8,7 @@
     "check": "tsc --noEmit",
     "build": "npm run check && vite build",
     "build:operator": "npm run check && vite build --config vite.operator.config.ts",
+    "build:timeline": "npm run check && vite build --config vite.timeline.config.ts",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {

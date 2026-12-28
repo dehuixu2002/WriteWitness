@@ -5,6 +5,7 @@ artifacts/
 node_modules/
 dist/
 dist-operator/
+dist-timeline/
 .env
 .env.*
 !.env.example

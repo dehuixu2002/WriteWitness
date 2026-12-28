@@ -56,6 +56,7 @@ web/node_modules/.installed: web/package.json web/package-lock.json
 web-build: demo web/node_modules/.installed
 	npm --prefix web run build
 	npm --prefix web run build:operator
+	npm --prefix web run build:timeline
 	node --test web/test/*.test.mjs
 
 dev: demo web/node_modules/.installed

@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "vite.config.ts", "vite.operator.config.ts"]
+  "include": ["src", "vite.config.ts", "vite.operator.config.ts", "vite.timeline.config.ts"]
 }
