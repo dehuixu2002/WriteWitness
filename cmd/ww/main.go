@@ -28,6 +28,9 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	if len(args) > 0 && (args[0] == "review" || args[0] == "decide" || args[0] == "acknowledge") {
 		return operator(args, out)
 	}
+	if len(args) == 1 && args[0] == "host-stdio" {
+		return serveHostStdio(context.Background())
+	}
 	if len(args) >= 1 && args[0] == "policy-replay" {
 		return runPolicyReplay(args[1:], in, out)
 	}
@@ -142,7 +145,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return enc.Encode(result)
 		}
 	}
-	return fmt.Errorf("usage: ww check < input.json | ww replay < history.json | ww mutate | ww verify-report [--out-dir DIR] [--source SRC] [--revision REV] | ww policy-replay --candidate PATH [--facts PATH] [--baseline PATH] [--format json|table] | ww demo | ww demo-serve | ww demo-health | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww recover WORKSPACE RUN | ww review HANDLE | ww acknowledge HANDLE VERSION | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
+	return fmt.Errorf("usage: ww check < input.json | ww replay < history.json | ww mutate | ww verify-report [--out-dir DIR] [--source SRC] [--revision REV] | ww policy-replay --candidate PATH [--facts PATH] [--baseline PATH] [--format json|table] | ww host-stdio | ww demo | ww demo-serve | ww demo-health | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww recover WORKSPACE RUN | ww review HANDLE | ww acknowledge HANDLE VERSION | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
 }
 type exitError struct {
 	code int
