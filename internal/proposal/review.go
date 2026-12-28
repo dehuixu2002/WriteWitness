@@ -14,6 +14,7 @@ import (
 type ReviewCard struct {
 	Version          int
 	State            string
+	Disposition      string
 	Enrollment       Enrollment
 	Note             Note
 	Expires, Session time.Time
@@ -26,9 +27,9 @@ func Review(ctx context.Context, reviewer *pgx.Conn, handle string) (ReviewCard,
 	if !handlePattern.MatchString(handle) {
 		return ReviewCard{}, ErrUnavailable
 	}
-	err := reviewer.QueryRow(ctx, `SELECT version,state,binding,payload,expires_at,session_expires,active_epoch
+	err := reviewer.QueryRow(ctx, `SELECT version,state,binding,payload,expires_at,session_expires,active_epoch,disposition
         FROM journal.review_cards WHERE handle=$1::text::uuid`, handle).Scan(
-		&card.Version, &card.State, &scope, &payload, &card.Expires, &card.Session, &card.Epoch)
+		&card.Version, &card.State, &scope, &payload, &card.Expires, &card.Session, &card.Epoch, &card.Disposition)
 	if err != nil {
 		return ReviewCard{}, ErrUnavailable
 	}

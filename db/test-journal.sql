@@ -62,10 +62,16 @@ BEGIN
            has_function_privilege(actor,'journal.append_event(uuid,integer,text,timestamptz,text,integer,text)','EXECUTE') THEN
             RAISE EXCEPTION 'role can change history directly';
         END IF;
+        IF has_table_privilege(actor,'journal.read_queue','INSERT,UPDATE,DELETE,TRUNCATE') OR
+           has_table_privilege(actor,'journal.acknowledgements','INSERT,UPDATE,DELETE,TRUNCATE') OR
+           (actor<>'ww_reviewer' AND has_function_privilege(actor,'journal.acknowledge(uuid,integer)','EXECUTE')) THEN
+            RAISE EXCEPTION 'unexpected recovery privilege';
+        END IF;
         IF actor<>'ww_gateway' AND (
+            has_function_privilege(actor,'journal.take_reads(text,text,integer)','EXECUTE') OR
             has_function_privilege(actor,'journal.event_page(text,text,bigint,integer)','EXECUTE') OR
-            has_function_privilege(actor,'journal.claim_dispatch(uuid,bytea)','EXECUTE') OR
-            has_function_privilege(actor,'journal.record_observation(uuid,bytea,text,text,text,integer)','EXECUTE')) THEN
+            has_function_privilege(actor,'journal.claim_dispatch(uuid,bytea,uuid)','EXECUTE') OR
+            has_function_privilege(actor,'journal.record_observation(uuid,bytea,text,text,text,integer,uuid,integer)','EXECUTE')) THEN
             RAISE EXCEPTION 'non-gateway role can read history, claim or record a verdict';
         END IF;
     END LOOP;

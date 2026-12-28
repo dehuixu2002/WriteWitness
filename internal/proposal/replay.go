@@ -42,13 +42,14 @@ type Event struct {
 // Version is the proposal's public revision. Stage numbers order individual
 // facts inside a transition and do not grant any execution authority.
 type Projection struct {
-	Operation string `json:"operation"`
-	Version   int    `json:"version"`
-	State     string `json:"state"`
-	Claimed   bool   `json:"claimed"`
-	Window    string `json:"window"`
-	Changes   int    `json:"changes"`
-	Reason    string `json:"reason"`
+	Operation   string `json:"operation"`
+	Version     int    `json:"version"`
+	State       string `json:"state"`
+	Claimed     bool   `json:"claimed"`
+	Window      string `json:"window"`
+	Changes     int    `json:"changes"`
+	Reason      string `json:"reason"`
+	Disposition string `json:"disposition,omitempty"`
 }
 
 type lifecycle struct {
@@ -95,7 +96,7 @@ func Replay(h History) ([]Projection, error) {
 		}
 		// Creation/policy and observation/verdict are atomic pairs.
 		paired = ""
-		if e.Stage == 1 || e.Stage == 5 {
+		if e.Stage == 1 || e.Kind == "readback.observed" {
 			paired = e.Operation
 		}
 	}
@@ -113,8 +114,8 @@ func Replay(h History) ([]Projection, error) {
 }
 
 func (s *lifecycle) advance(e Event) bool {
-	if e.Stage != s.stage+1 || (e.Stage != 6 && e.Reason != "") ||
-		(e.Stage != 5 && (e.Window != "" || e.Changes != -1)) ||
+	if e.Stage != s.stage+1 || (!strings.HasPrefix(e.Kind, "verdict.") && e.Reason != "") ||
+		(e.Kind != "readback.observed" && (e.Window != "" || e.Changes != -1)) ||
 		(e.Kind != "proposal.created" && e.Kind != "review.approved" && e.DeadlineUS != 0) {
 		return false
 	}
@@ -141,19 +142,37 @@ func (s *lifecycle) advance(e Event) bool {
 			return false
 		}
 		s.Version, s.State, s.Claimed = 3, "DISPATCHING", true
-	case 5:
-		if e.Kind != "readback.observed" {
+	case 5, 7, 9, 11, 13:
+		if s.Disposition != "" || (e.Stage > 5 && s.State != verify.Unknown) {
+			return false
+		}
+		if e.Kind == "review.required" && s.State == verify.Unknown {
+			s.Disposition = "required"
+			return true
+		}
+		if e.Stage == 13 || e.Kind != "readback.observed" {
 			return false
 		}
 		s.Window, s.Changes = e.Window, e.Changes
 		return (s.Window == "unavailable" && s.Changes == -1) ||
 			((s.Window == "closed" || s.Window == "open") && s.Changes >= 0 && s.Changes <= 2)
-	case 6:
+	case 6, 8, 10, 12, 14:
+		if s.Disposition == "required" {
+			if e.Kind != "review.acknowledged" {
+				return false
+			}
+			s.Disposition = "acknowledged"
+			s.Version++
+			return true
+		}
+		if e.Stage == 14 {
+			return false
+		}
 		outcome, ok := strings.CutPrefix(e.Kind, "verdict.")
 		if !ok || !s.supports(outcome, e.Reason) {
 			return false
 		}
-		s.State, s.Reason, s.Version = outcome, e.Reason, 4
+		s.State, s.Reason, s.Version = outcome, e.Reason, s.Version+1
 	default:
 		return false
 	}

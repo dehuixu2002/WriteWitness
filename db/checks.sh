@@ -119,17 +119,20 @@ if [ -n "${WW_DISPATCH_TEST:-}" ] && [ ! -x "$test_binary" ]; then
   echo "Missing dispatch integration test" >&2
   exit 1
 fi
-if [ -x "$test_binary" ]; then
+run_integration() {
   (
     export PGUSER=service_gateway PGDATABASE=ww_journal PGPASSWORD="$gateway_key"
     export WW_TEST_REVIEW="$a_key" WW_TEST_WRITER="$fixture_key" WW_TEST_GRADER="$grader_key"
     export WW_TEST_CONTROL="$control_key" WW_TEST_OBSERVER="$observer_key"
-    for name in TestDispatchRace TestTargetReadback TestJournalOrdering; do
+    for name in "$@"; do
       output=$("$test_binary" -test.v -test.run "^$name$") || { echo "$output"; exit 1; }
       echo "$output"
       echo "$output" | grep -q "^--- PASS: $name "
     done
   )
+}
+if [ -x "$test_binary" ]; then
+  run_integration TestDispatchRace TestTargetReadback TestJournalOrdering
   assert_query "$owner_key" ww_owner ww_journal '4|4|4|4' \
     "SELECT count(*),count(DISTINCT claim_id),count(DISTINCT grant_id),count(DISTINCT task)
      FROM journal.dispatch_claims WHERE run_id='ww07';"
@@ -166,4 +169,11 @@ SQL
   printf '%s\n' "$report"
   echo "PASS: 16 replay projections match the live journal"
   echo "PASS: 16 CLI scenarios with scripted review and repeat checks"
+  export WW_CLI="$cli"
+  run_integration TestCrashRecovery
+  assert_query "$owner_key" ww_owner ww_journal '2|4|0|1' \
+    "SELECT count(DISTINCT c.handle),count(o.handle),count(q.handle),count(DISTINCT a.handle)
+     FROM journal.dispatch_claims c LEFT JOIN journal.observations o USING(handle)
+     LEFT JOIN journal.read_queue q USING(handle) LEFT JOIN journal.acknowledgements a USING(handle)
+     WHERE c.run_id IN ('ww11-before','ww11-after');"
 fi

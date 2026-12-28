@@ -19,6 +19,7 @@ import (
 // Credentials belong to this disposable test harness. Each service only
 // receives its own connection and the gateway only sees the Target interface.
 type ticketStub struct {
+	window  readback.Window
 	writer  *pgx.Conn
 	run     string
 	calls   atomic.Int32
@@ -26,6 +27,7 @@ type ticketStub struct {
 	drop    bool
 }
 
+func (f *ticketStub) Baseline() readback.Window                      { return f.window }
 func (f *ticketStub) Version(context.Context, string) (int64, error) { return f.version, nil }
 
 func (f *ticketStub) Send(ctx context.Context, id string, version int64, n Note) error {
@@ -97,6 +99,7 @@ func TestDispatchRace(t *testing.T) {
 			t.Fatal("proposal", err)
 		}
 		target.run, baseline = freshWindow(t, ctx, controller, observer, v.Operation, false)
+		target.window = baseline
 		target.version = baseline.Version()
 		raw, _ := json.Marshal(Reference{v.Operation})
 		if got, err := s.Call(ctx, "execute_note", raw); err != nil || got != v || target.calls.Load() != 0 {

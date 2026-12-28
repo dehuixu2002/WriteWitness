@@ -25,12 +25,16 @@ func (s *Service) Inspect(ctx context.Context, handle string, window readback.Wi
 		return verify.Result{}, ErrNoClaim
 	}
 	evidence := window.Observe(ctx, observer)
-	result := evidence.Result
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	return recordEvidence(ctx, store.db, handle, []byte(s.scope.identity), window.RunID(), 0, evidence)
+}
+
+func recordEvidence(ctx context.Context, db *pgx.Conn, handle string, binding []byte, run string, generation int, evidence readback.Evidence) (verify.Result, error) {
+	result := evidence.Result
 	var recorded bool
-	err = store.db.QueryRow(ctx, `SELECT journal.record_observation($1::text::uuid,$2,$3,$4,$5,$6)`,
-		handle, []byte(s.scope.identity), result.Verdict, result.Reason, evidence.Window, evidence.Changes).Scan(&recorded)
+	err := db.QueryRow(ctx, `SELECT journal.record_observation($1::text::uuid,$2,$3,$4,$5,$6,$7::text::uuid,$8)`,
+		handle, binding, result.Verdict, result.Reason, evidence.Window, evidence.Changes, run, generation).Scan(&recorded)
 	if err != nil {
 		return verify.Result{}, ErrStore
 	}

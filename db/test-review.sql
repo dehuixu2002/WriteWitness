@@ -63,12 +63,12 @@ DECLARE
     scope bytea;
 BEGIN
     SELECT binding INTO scope FROM journal.proposals WHERE handle=approved;
-    IF journal.claim_dispatch(approved,'invalid'::bytea) IS NOT NULL OR
-       journal.claim_dispatch(rejected,(SELECT binding FROM journal.proposals WHERE handle=rejected)) IS NOT NULL THEN
+    IF journal.claim_dispatch(approved,'invalid'::bytea,'11111111-0000-4000-8000-000000000001') IS NOT NULL OR
+       journal.claim_dispatch(rejected,(SELECT binding FROM journal.proposals WHERE handle=rejected),'11111111-0000-4000-8000-000000000001') IS NOT NULL THEN
         RAISE EXCEPTION 'cross-scope or denied claim';
     END IF;
-    IF journal.claim_dispatch(approved,scope) IS NULL THEN RAISE EXCEPTION 'no winner'; END IF;
-    IF journal.claim_dispatch(approved,scope) IS NOT NULL THEN RAISE EXCEPTION 'repeat winner'; END IF;
+    IF journal.claim_dispatch(approved,scope,'11111111-0000-4000-8000-000000000001') IS NULL THEN RAISE EXCEPTION 'no winner'; END IF;
+    IF journal.claim_dispatch(approved,scope,'11111111-0000-4000-8000-000000000001') IS NOT NULL THEN RAISE EXCEPTION 'repeat winner'; END IF;
     IF (SELECT state FROM journal.proposal_status WHERE handle=approved)<>'DISPATCHING' THEN
         RAISE EXCEPTION 'claim projection missing';
     END IF;
@@ -92,25 +92,25 @@ DECLARE
     scope bytea;
 BEGIN
     SELECT binding INTO scope FROM journal.proposals WHERE handle=op;
-    IF journal.record_observation(op,'wrong'::bytea,'CONFIRMED','exact_change','closed',1) OR
-       journal.record_observation('00000000-0000-4000-8000-000000000002',scope,'NO_EFFECT','final_empty','closed',0) THEN
+    IF journal.record_observation(op,'wrong'::bytea,'CONFIRMED','exact_change','closed',1,'11111111-0000-4000-8000-000000000001',0) OR
+       journal.record_observation('00000000-0000-4000-8000-000000000002',scope,'NO_EFFECT','final_empty','closed',0,'11111111-0000-4000-8000-000000000001',0) THEN
         RAISE EXCEPTION 'unbound inspection accepted';
     END IF;
     BEGIN
-        PERFORM journal.record_observation(op,scope,'CONFIRMED','exact_change','open',1);
+        PERFORM journal.record_observation(op,scope,'CONFIRMED','exact_change','open',1,'11111111-0000-4000-8000-000000000001',0);
         RAISE EXCEPTION 'accepted confirmation without closure';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
     BEGIN
-        PERFORM journal.record_observation(op,scope,'UNKNOWN','private_sentinel','closed',0);
+        PERFORM journal.record_observation(op,scope,'UNKNOWN','private_sentinel','closed',0,'11111111-0000-4000-8000-000000000001',0);
         RAISE EXCEPTION 'accepted free-form event reason';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
-    IF NOT journal.record_observation(op,scope,'UNKNOWN','open_window','open',0) THEN
+    IF NOT journal.record_observation(op,scope,'UNKNOWN','open_window','open',0,'11111111-0000-4000-8000-000000000001',0) THEN
         RAISE EXCEPTION 'inspection missing';
     END IF;
-    IF journal.record_observation(op,scope,'CONFIRMED','exact_change','closed',1) OR
-       journal.claim_dispatch(op,scope) IS NOT NULL OR
+    IF journal.record_observation(op,scope,'CONFIRMED','exact_change','closed',1,'11111111-0000-4000-8000-000000000001',0) OR
+       journal.claim_dispatch(op,scope,'11111111-0000-4000-8000-000000000001') IS NOT NULL OR
        (SELECT state FROM journal.proposal_status WHERE handle=op)<>'UNKNOWN' THEN
         RAISE EXCEPTION 'inspection overwritten or claim reopened';
     END IF;
@@ -130,6 +130,69 @@ BEGIN
         RAISE EXCEPTION 'inspection event missing';
     END IF;
 END $$;
+-- Advance only the disposable owner's clock for deterministic lease races.
+SAVEPOINT unknown_read;
+DO $$
+DECLARE
+    op uuid := '00000000-0000-4000-8000-000000000001';
+    scope bytea := (SELECT binding FROM journal.proposals WHERE handle=op);
+    target_run uuid := '11111111-0000-4000-8000-000000000001';
+BEGIN
+    UPDATE journal.read_queue SET due_at='-infinity';
+    IF EXISTS(SELECT FROM journal.take_reads('other','run',1)) OR
+       EXISTS(SELECT FROM journal.take_reads('demo','other',1)) OR
+       EXISTS(SELECT FROM journal.take_reads('demo','run',9)) OR
+       EXISTS(SELECT FROM journal.take_reads('demo','run',NULL)) THEN
+        RAISE EXCEPTION 'unbounded or unscoped recovery';
+    END IF;
+    FOR g IN 1..2 LOOP
+        UPDATE journal.read_queue SET due_at='-infinity';
+        IF (SELECT lease FROM journal.take_reads('demo','run',1)) IS DISTINCT FROM g OR
+            EXISTS(SELECT FROM journal.take_reads('demo','run',1)) THEN
+            RAISE EXCEPTION 'lease not exclusive';
+        END IF;
+    END LOOP;
+    IF journal.record_observation(op,scope,'NO_EFFECT','final_empty','closed',0,target_run,1) OR
+       journal.record_observation(op,scope,'NO_EFFECT','final_empty','closed',0,gen_random_uuid(),2) OR
+       NOT journal.record_observation(op,scope,'CONFIRMED','exact_change','closed',1,target_run,2) THEN
+        RAISE EXCEPTION 'wrong generation or target window accepted';
+    END IF;
+    IF journal.record_observation(op,scope,'NO_EFFECT','final_empty','closed',0,target_run,1) OR
+       EXISTS(SELECT FROM journal.read_queue) OR
+       NOT EXISTS(SELECT FROM journal.proposal_status WHERE handle=op AND state='CONFIRMED' AND version=5)
+       OR (SELECT count(*) FROM journal.observations)<>2 THEN
+        RAISE EXCEPTION 'late result changed terminal evidence';
+    END IF;
+END $$;
+ROLLBACK TO unknown_read;
+DO $$
+BEGIN
+    FOR g IN 1..3 LOOP
+        UPDATE journal.read_queue SET due_at='-infinity';
+        IF (SELECT lease FROM journal.take_reads('demo','run',1)) IS DISTINCT FROM g THEN
+            RAISE EXCEPTION 'missing read lease';
+        END IF;
+    END LOOP;
+    UPDATE journal.read_queue SET due_at='-infinity';
+    IF EXISTS (SELECT FROM journal.take_reads('demo','run',1)) THEN RAISE EXCEPTION 'fourth lease'; END IF;
+    IF EXISTS (SELECT FROM journal.read_queue) OR
+       NOT EXISTS (SELECT FROM journal.proposal_status WHERE state='UNKNOWN' AND disposition='required') THEN
+        RAISE EXCEPTION 'lost final reader stalled recovery';
+    END IF;
+END $$;
+SET LOCAL ROLE ww_reviewer;
+DO $$
+DECLARE op uuid := '00000000-0000-4000-8000-000000000001';
+BEGIN
+    IF journal.acknowledge(op,4)<>'STALE' THEN RAISE EXCEPTION 'stale review accepted'; END IF;
+    IF journal.acknowledge(op,5)<>'ACKNOWLEDGED' THEN RAISE EXCEPTION 'review missing'; END IF;
+    IF journal.acknowledge(op,5)<>'STALE' THEN RAISE EXCEPTION 'repeat review accepted'; END IF;
+    IF NOT EXISTS(SELECT FROM journal.review_cards WHERE handle=op AND state='UNKNOWN'
+           AND disposition='acknowledged' AND version=6) THEN
+        RAISE EXCEPTION 'review changed verdict or ignored version';
+    END IF;
+END $$;
+RESET ROLE;
 ROLLBACK TO before_claim;
 DO $$
 BEGIN
@@ -142,7 +205,7 @@ UPDATE journal.policy_head SET epoch=8;
 SET LOCAL ROLE ww_gateway;
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM journal.proposals WHERE journal.claim_dispatch(handle,binding) IS NOT NULL)
+    IF EXISTS (SELECT FROM journal.proposals WHERE journal.claim_dispatch(handle,binding,'11111111-0000-4000-8000-000000000001') IS NOT NULL)
         THEN RAISE EXCEPTION 'retired policy issued a claim'; END IF;
 END $$;
 RESET ROLE;

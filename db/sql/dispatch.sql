@@ -10,13 +10,28 @@ CREATE TABLE journal.dispatch_claims (
     grant_id uuid NOT NULL UNIQUE REFERENCES journal.decisions(grant_id),
     workspace text NOT NULL, run_id text NOT NULL, task text NOT NULL,
     claim_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    target_run uuid NOT NULL,
     claimed_at timestamptz NOT NULL,
     UNIQUE (workspace,run_id,task)
 );
--- First inspection only. Neither a duplicate request nor a second inspector
--- can replace an existing verdict or return its grant to the available pool.
-CREATE TABLE journal.observations (
+-- Only the read lease moves. A claim never expires or returns a send right.
+CREATE TABLE journal.read_queue (
     handle uuid PRIMARY KEY REFERENCES journal.dispatch_claims(handle),
+    generation integer NOT NULL DEFAULT 0 CHECK (generation BETWEEN 0 AND 3),
+    due_at timestamptz NOT NULL
+);
+CREATE INDEX due_reads ON journal.read_queue(due_at,handle);
+CREATE TABLE journal.acknowledgements (
+    handle uuid PRIMARY KEY REFERENCES journal.dispatch_claims(handle),
+    reviewer name NOT NULL,
+    acknowledged_at timestamptz NOT NULL
+);
+CREATE TABLE journal.observations (
+    handle uuid NOT NULL REFERENCES journal.dispatch_claims(handle),
+    generation integer NOT NULL CHECK (generation BETWEEN 0 AND 3),
+    attempt integer NOT NULL CHECK (attempt BETWEEN 1 AND generation+1),
+    PRIMARY KEY (handle,generation),
+    UNIQUE (handle,attempt),
     verdict text NOT NULL CHECK (verdict IN ('CONFIRMED','CONFLICT','UNKNOWN','NO_EFFECT')),
     reason text NOT NULL,
     window_state text NOT NULL,
@@ -34,27 +49,68 @@ CREATE TABLE journal.observations (
         ELSE false END)
 );
 
-CREATE FUNCTION journal.record_observation(op uuid, enrolled bytea, outcome text, why text, win text, total integer)
+CREATE FUNCTION journal.record_observation(op uuid, enrolled bytea, outcome text, why text,
+    win text, total integer, original_run uuid, expected integer)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
-    claim journal.dispatch_claims%ROWTYPE;
-    stamp timestamptz;
+    n integer;
 BEGIN
-    SELECT c.* INTO claim FROM journal.dispatch_claims c JOIN journal.proposals p USING(handle)
-        WHERE c.handle=op AND p.binding=enrolled;
+    PERFORM 1 FROM journal.read_queue q JOIN journal.dispatch_claims c USING(handle)
+        JOIN journal.proposals p USING(handle)
+        WHERE q.handle=op AND p.binding=enrolled AND c.target_run=original_run
+          AND q.generation=expected FOR UPDATE OF q;
+    IF NOT FOUND OR EXISTS (SELECT FROM journal.observations WHERE handle=op AND generation=expected)
+        THEN RETURN false; END IF;
+    -- Lost leases consume generations without producing an observation.
+    SELECT count(*)+1 INTO n FROM journal.observations WHERE handle=op;
+    INSERT INTO journal.observations VALUES(op,expected,n,outcome,why,win,total,clock_timestamp())
+        ON CONFLICT DO NOTHING;
     IF NOT FOUND THEN RETURN false; END IF;
-    stamp:=clock_timestamp();
-    INSERT INTO journal.observations VALUES(op,outcome,why,win,total,stamp) ON CONFLICT DO NOTHING;
-    IF NOT FOUND THEN RETURN false; END IF;
-    PERFORM journal.append_event(op,5,'readback.observed',NULL,win,total);
-    PERFORM journal.append_event(op,6,'verdict.'||outcome,NULL,'',-1,why);
+    PERFORM journal.append_event(op,3+2*n,'readback.observed',NULL,win,total);
+    PERFORM journal.append_event(op,4+2*n,'verdict.'||outcome,NULL,'',-1,why);
+    IF outcome='UNKNOWN' AND expected<3 THEN
+        UPDATE journal.read_queue SET due_at=clock_timestamp()+interval '1 second' WHERE handle=op;
+    ELSE
+        DELETE FROM journal.read_queue WHERE handle=op;
+        IF outcome='UNKNOWN' THEN
+            PERFORM journal.append_event(op,5+2*n,'review.required');
+        END IF;
+    END IF;
     RETURN true;
 END $$;
-REVOKE ALL ON FUNCTION journal.record_observation(uuid,bytea,text,text,text,integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION journal.record_observation(uuid,bytea,text,text,text,integer) TO ww_gateway;
+REVOKE ALL ON FUNCTION journal.record_observation(uuid,bytea,text,text,text,integer,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION journal.record_observation(uuid,bytea,text,text,text,integer,uuid,integer) TO ww_gateway;
+
+-- One scoped sweep. Never call a target while holding a queue lock.
+CREATE FUNCTION journal.take_reads(ws text, rid text, batch integer)
+RETURNS TABLE(operation uuid, original_run uuid, lease integer, enrolled bytea, note bytea)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    job record;
+BEGIN
+    IF batch IS NULL OR batch NOT BETWEEN 1 AND 8 THEN RETURN; END IF;
+    FOR job IN SELECT q.handle,q.generation,c.target_run,p.binding,p.payload
+        FROM journal.read_queue q JOIN journal.dispatch_claims c USING(handle)
+        JOIN journal.proposals p USING(handle)
+        WHERE c.workspace=ws AND c.run_id=rid AND q.due_at<=statement_timestamp()
+        ORDER BY q.due_at,q.handle LIMIT batch FOR UPDATE OF q SKIP LOCKED
+    LOOP
+        IF job.generation=3 THEN
+            -- The last reader died. Fence its eventual return and escalate.
+            PERFORM journal.record_observation(job.handle,job.binding,'UNKNOWN',
+                'observation_unavailable','unavailable',-1,job.target_run,3);
+            CONTINUE;
+        END IF;
+        UPDATE journal.read_queue SET generation=job.generation+1,
+            due_at=clock_timestamp()+interval '30 seconds' WHERE handle=job.handle;
+        RETURN QUERY SELECT job.handle,job.target_run,job.generation+1,job.binding,job.payload;
+    END LOOP;
+END $$;
+REVOKE ALL ON FUNCTION journal.take_reads(text,text,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION journal.take_reads(text,text,integer) TO ww_gateway;
 
 CREATE OR REPLACE VIEW journal.proposal_status WITH (security_barrier=true) AS
-SELECT p.handle, CASE WHEN o.handle IS NOT NULL THEN 4 WHEN c.handle IS NOT NULL THEN 3 WHEN d.handle IS NULL THEN 1 ELSE 2 END AS version,
+SELECT p.handle, CASE WHEN o.handle IS NOT NULL THEN 3+o.attempt+(a.handle IS NOT NULL)::integer WHEN c.handle IS NOT NULL THEN 3 WHEN d.handle IS NULL THEN 1 ELSE 2 END AS version,
     CASE
         WHEN o.handle IS NOT NULL THEN o.verdict
         WHEN c.handle IS NOT NULL THEN 'DISPATCHING'
@@ -65,15 +121,45 @@ SELECT p.handle, CASE WHEN o.handle IS NOT NULL THEN 4 WHEN c.handle IS NOT NULL
         WHEN d.epoch<>h.epoch OR r.assignment IS NULL THEN 'STALE'
         WHEN LEAST(d.valid_until,r.expires_at)<=clock_timestamp() THEN 'EXPIRED'
         ELSE 'APPROVED'
-    END AS state
+    END AS state,
+    CASE WHEN a.handle IS NOT NULL THEN 'acknowledged'
+         WHEN o.verdict='UNKNOWN' AND o.generation=3 THEN 'required'
+         ELSE '' END AS disposition
 FROM journal.proposals p
 CROSS JOIN journal.policy_head h
 LEFT JOIN journal.decisions d USING(handle)
 LEFT JOIN journal.reviewers r ON r.assignment=d.assignment AND r.workspace=p.workspace AND r.login=d.reviewer
 LEFT JOIN journal.dispatch_claims c ON c.handle=p.handle
-LEFT JOIN journal.observations o ON o.handle=p.handle;
+LEFT JOIN LATERAL (SELECT * FROM journal.observations WHERE handle=p.handle
+    ORDER BY generation DESC LIMIT 1) o ON true
+LEFT JOIN journal.acknowledgements a ON a.handle=p.handle;
 
-CREATE FUNCTION journal.claim_dispatch(op uuid, enrolled bytea)
+CREATE OR REPLACE VIEW journal.review_cards WITH (security_barrier=true) AS
+SELECT p.handle, s.version, s.state, p.binding, p.payload, p.expires_at, r.expires_at AS session_expires,
+       h.epoch AS active_epoch, s.disposition
+FROM journal.proposals p
+JOIN journal.proposal_status s USING(handle)
+JOIN journal.reviewers r ON r.workspace=p.workspace
+CROSS JOIN journal.policy_head h
+WHERE r.login=session_user AND r.expires_at>clock_timestamp();
+
+CREATE FUNCTION journal.acknowledge(op uuid, expected integer)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM 1 FROM journal.reviewers r JOIN journal.proposals p USING(workspace)
+        WHERE p.handle=op AND r.login=session_user FOR SHARE OF r;
+    IF NOT FOUND THEN RETURN 'UNAVAILABLE'; END IF;
+    INSERT INTO journal.acknowledgements
+        SELECT op,session_user,clock_timestamp() FROM journal.review_cards
+        WHERE handle=op AND version=expected AND disposition='required' ON CONFLICT DO NOTHING;
+    IF NOT FOUND THEN RETURN 'STALE'; END IF;
+    PERFORM journal.append_event(op,2*expected,'review.acknowledged');
+    RETURN 'ACKNOWLEDGED';
+END $$;
+REVOKE ALL ON FUNCTION journal.acknowledge(uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION journal.acknowledge(uuid,integer) TO ww_reviewer;
+
+CREATE FUNCTION journal.claim_dispatch(op uuid, enrolled bytea, original_run uuid)
 RETURNS bytea LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog, pg_temp
 AS $$
@@ -105,12 +191,13 @@ BEGIN
     PERFORM 1 FROM journal.streams WHERE workspace=p.workspace AND run_id=p.run_id FOR UPDATE;
     t:=clock_timestamp();
     IF t>=LEAST(d.valid_until,reviewer.expires_at,p.expires_at) THEN RETURN NULL; END IF;
-    INSERT INTO journal.dispatch_claims(handle,grant_id,workspace,run_id,task,claimed_at)
-        VALUES(op,d.grant_id,p.workspace,p.run_id,p.task,t) ON CONFLICT DO NOTHING;
+    INSERT INTO journal.dispatch_claims(handle,grant_id,workspace,run_id,task,claimed_at,target_run)
+        VALUES(op,d.grant_id,p.workspace,p.run_id,p.task,t,original_run) ON CONFLICT DO NOTHING;
     IF NOT FOUND THEN RETURN NULL; END IF;
+    INSERT INTO journal.read_queue(handle,due_at) VALUES(op,t+interval '1 second');
     PERFORM journal.append_event(op,4,'dispatch.claimed');
     RETURN p.payload;
 END $$;
-REVOKE ALL ON FUNCTION journal.claim_dispatch(uuid,bytea) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION journal.claim_dispatch(uuid,bytea) TO ww_gateway;
+REVOKE ALL ON FUNCTION journal.claim_dispatch(uuid,bytea,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION journal.claim_dispatch(uuid,bytea,uuid) TO ww_gateway;
 COMMIT;

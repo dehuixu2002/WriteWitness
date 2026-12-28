@@ -17,7 +17,14 @@ import (
 )
 
 func run(args []string, in io.Reader, out io.Writer) error {
-	if len(args) > 0 && (args[0] == "review" || args[0] == "decide") {
+	if len(args) == 3 && args[0] == "recover" {
+		n, err := lab.Recover(context.Background(), args[1], args[2])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(map[string]int{"recorded": n})
+	}
+	if len(args) > 0 && (args[0] == "review" || args[0] == "decide" || args[0] == "acknowledge") {
 		return operator(args, out)
 	}
 	if len(args) == 2 && (args[0] == "_gateway" || args[0] == "_fixture" || args[0] == "_proposals" || args[0] == "_dbfixture") {
@@ -104,7 +111,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return enc.Encode(result)
 		}
 	}
-	return fmt.Errorf("usage: ww check < input.json | ww replay < history.json | ww demo | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww review HANDLE | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
+	return fmt.Errorf("usage: ww check < input.json | ww replay < history.json | ww demo | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww recover WORKSPACE RUN | ww review HANDLE | ww acknowledge HANDLE VERSION | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
 }
 func main() {
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {

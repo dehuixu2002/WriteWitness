@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"writewitness.local/ww/internal/readback"
 	"writewitness.local/ww/internal/strictjson"
 	"writewitness.local/ww/internal/verify"
 )
@@ -20,6 +21,7 @@ var (
 // Target is installed by the launcher. Send must enforce the expected version
 // at the target and issue one request with transport retries disabled.
 type Target interface {
+	Baseline() readback.Window
 	Version(context.Context, string) (int64, error)
 	Send(context.Context, string, int64, Note) error
 }
@@ -45,7 +47,7 @@ func EnrollExecutorWithContract(e Enrollment, db *pgx.Conn, target Target, contr
 
 type commitFunc func(context.Context, pgx.Tx) error
 
-func (p *postgres) claim(ctx context.Context, b binding, op string, expected Note) (Note, error) {
+func (p *postgres) claim(ctx context.Context, b binding, op, run string, expected Note) (Note, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	tx, err := p.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -58,7 +60,7 @@ func (p *postgres) claim(ctx context.Context, b binding, op string, expected Not
 		_ = tx.Rollback(cleanup)
 	}()
 	var raw []byte
-	if err := tx.QueryRow(ctx, `SELECT journal.claim_dispatch($1::text::uuid,$2)`, op, []byte(b.identity)).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT journal.claim_dispatch($1::text::uuid,$2,$3::text::uuid)`, op, []byte(b.identity), run).Scan(&raw); err != nil {
 		return Note{}, ErrStore
 	}
 	if raw == nil {
@@ -78,6 +80,10 @@ func (p *postgres) claim(ctx context.Context, b binding, op string, expected Not
 
 func (s *Service) dispatch(ctx context.Context, handle string) (string, error) {
 	a := s.contract.Approval
+	w := s.target.Baseline()
+	if !w.Matches(handle, s.contract) {
+		return "", ErrPreflight
+	}
 	version, err := s.target.Version(ctx, a.Ticket)
 	if err != nil || version != s.actor.TargetVersion {
 		return "", ErrPreflight
@@ -89,7 +95,7 @@ func (s *Service) dispatch(ctx context.Context, handle string) (string, error) {
 	if !ok {
 		return "", ErrStore
 	}
-	n, err := store.claim(ctx, s.scope, handle, Note{a.Ticket, a.Visibility, a.Body})
+	n, err := store.claim(ctx, s.scope, handle, w.RunID(), Note{a.Ticket, a.Visibility, a.Body})
 	if errors.Is(err, ErrNoClaim) {
 		status, readErr := store.lookup(ctx, s.scope, handle)
 		if readErr != nil {

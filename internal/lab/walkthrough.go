@@ -25,7 +25,17 @@ type peers struct {
 	gateway, reviewer, controller, writer, observer, grader *pgx.Conn
 }
 
-func (p *peers) open(ctx context.Context, host string) error {
+// Recover starts with only a journal login and an independent observer.
+func Recover(ctx context.Context, workspace, run string) (int, error) {
+	var p peers
+	defer p.close()
+	if err := p.open(ctx, os.Getenv("PGHOST"), true); err != nil {
+		return 0, err
+	}
+	return proposal.Recover(ctx, p.gateway, p.observer, workspace, run, 8)
+}
+
+func (p *peers) open(ctx context.Context, host string, recoveryOnly bool) error {
 	if os.Getenv("WW_DISPOSABLE") != "yes" || !labHost(host) {
 		return errWalk
 	}
@@ -40,6 +50,9 @@ func (p *peers) open(ctx context.Context, host string) error {
 		{&p.observer, "service_observer", "ww_ticket", "WW_TEST_OBSERVER"},
 		{&p.grader, "service_grader", "ww_ticket", "WW_TEST_GRADER"},
 	} {
+		if recoveryOnly && r.dst != &p.gateway && r.dst != &p.observer {
+			continue
+		}
 		pass := os.Getenv(r.key)
 		if pass == "" || len(pass) > 128 {
 			return errWalk
@@ -110,7 +123,7 @@ func Walkthrough(parent context.Context) ([]WalkRow, []proposal.History, error) 
 	defer cancel()
 	var p peers
 	defer p.close()
-	if err := p.open(ctx, os.Getenv("PGHOST")); err != nil {
+	if err := p.open(ctx, os.Getenv("PGHOST"), false); err != nil {
 		return nil, nil, err
 	}
 	var report []WalkRow

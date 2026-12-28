@@ -4,11 +4,11 @@ The journal and ticket databases have separate access rules. One active run limi
 
 | Group role | Allowed surface | Required denial |
 |---|---|---|
-| ww_gateway | Create proposals, inspect status, claim and record initial observations through restricted journal functions | No connection to ww_ticket |
+| ww_gateway | Create proposals, inspect status, claim, lease scoped reads and record observations through restricted journal functions | No connection to ww_ticket |
 | ww_fixture | Append changes and seal the active operation | No reads of raw changes or inserts into a foreign run |
 | ww_controller | Start a fresh operation with a generated run ID | No raw facts, journal connection or choice of an old run ID |
 | ww_observer | Read projected changes for the active operation | No mask changes, raw facts or writes |
-| ww_reviewer | Inspect assigned proposals and decide through a restricted function | No direct changes to proposals or decisions, no connection to ww_ticket |
+| ww_reviewer | Inspect assigned proposals, decide and acknowledge unresolved outcomes through restricted functions | No direct changes to proposals or decisions, no connection to ww_ticket |
 | ww_grader | Read synthetic facts | No mutations or journal connection |
 
 ## Reproduce the checks
@@ -29,7 +29,13 @@ The native launcher looks in `.local/toolchain/pgsql/bin` and then PATH. It crea
 
 Six NOLOGIN group roles have distinct privileges. For live checks the launcher provisions four service logins, one controller and two reviewer logins with independent credentials. Each connection must succeed for its own database. A failed connection to another database counts as an expected denial only when the server reports the database privilege error. No service needs the bootstrap identity. Role-switching tests exercise table and view controls inside transactions that roll back.
 
-The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. One immutable dispatch claim spends the grant and the task quota. Its transaction advances a per-run cursor and records the event. Restart recovery and production identities remain separate work. The in-memory demo and PostgreSQL walkthrough have separate fixtures. The walkthrough records a first observation for each claim and appends a scoped event in the same transaction. Repeated or unbound observations cannot replace it. Only the database owner registers approval profiles. The walkthrough adds one synthetic alternate profile to the disposable journal.
+The scope supports one isolated experiment at a time. The journal stores immutable proposals, reviewer assignments and decisions. One immutable dispatch claim spends the grant and the task quota. Its transaction advances a per-run cursor and records the event. The claim also binds the original target window UUID and schedules a read. Production identities remain separate work. The in-memory demo and PostgreSQL walkthrough have separate fixtures. The walkthrough records a first observation for each claim and appends a scoped event in the same transaction. Repeated or unbound observations cannot replace it. Only the database owner registers approval profiles. The walkthrough adds one synthetic alternate profile to the disposable journal.
+
+## Recovery in a disposable cluster
+
+Run `make db-isolated` or `make db-smoke` to exercise both process kills. The harness provisions credentials automatically. Inside that harness, `ww recover WORKSPACE RUN` uses `WW_DISPOSABLE=yes`, the local `PGHOST`, the gateway's `PGPASSWORD` and `WW_TEST_OBSERVER`. No writer password is passed. Each call scans once, reporting how many observations the CLI recorded. A count of zero can mean that a read is waiting on its deadline or that the database escalated an expired final lease.
+
+Use `ww review HANDLE` from the separate operator socket session to inspect the disposition. For `required`, `ww acknowledge HANDLE VERSION` records that a reviewer saw the unresolved outcome. Refresh after a stale version. The verdict stays UNKNOWN and the grant stays consumed. Recovery reads never close an open window or treat a missing window as empty.
 
 ## Journal and export
 

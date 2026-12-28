@@ -138,6 +138,21 @@ While the older writer holds an uncommitted position, a same-stream follower hit
 - The Go reducer checks lifecycle order and version, complete atomic pairs, allowed evidence and contiguous sequence before returning a projection. A maximum-size export has 128 events. Invalid, incomplete or oversized inputs never yield a partial result.
 - The export contains bounded facts and an integrity checksum. The checksum has no external trust anchor. No production identities, live target data or paid model calls are used.
 
+## WW-11 · Recovery after process death
+
+`TestCrashRecovery` uses a real, disposable gateway process, a pipe as the request boundary and a PostgreSQL fixture in the parent. The gateway is blocked when the parent sends SIGKILL. Each recovery pass starts the compiled CLI with only the gateway and observer credentials against the same databases. The process receives workspace and run, with no operation ID or baseline supplied.
+
+| Kill point | Fixture requests | Grader rows | Recorded recovery reads | Extra sends | Outcome |
+|---|---:|---:|---:|---:|---|
+| After claim commit, before send | 0 | 0 | 3 | 0 | UNKNOWN, acknowledged |
+| After effect commit and seal, before reply | 1 | 1 | 1 | 0 | CONFIRMED |
+
+These are per-cluster assertions. The parent counts requests independently of the grader's row count. A write-capable retry checks the saved status immediately after the kill, after each recorded read and after acknowledgement. The empty open window cannot prove absence, even though the test-only grader sees zero changes. The test verifies replay against the review card, two retained claims, four observations, one acknowledgement and zero remaining jobs for these two runs.
+
+The SQL suite advances lease deadlines inside a rolled-back test. It rejects wrong scopes, wrong windows and a stale generation both before and after the newer generation confirms. It separately expires the last reader and checks escalation, stale and repeated acknowledgement. The Go tests cover a frozen alternate profile, malformed payloads, incomplete event pairs, repeated terminal verdicts and excessive reads.
+
+The harness models one active synthetic target window. Recovery has no target writer and makes no external calls. The pipe test does not measure MCP transport retries, production failure rates or exactly-once delivery.
+
 ## Reproduction
 
 - `make validate db-config` passed, including Go module verification, vet, the race detector, seven embedded PostgreSQL checks, TypeScript and the offline reader.

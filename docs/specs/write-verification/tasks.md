@@ -2,7 +2,7 @@
 
 The checkboxes record tested delivery. Requirements refer to the adjacent EARS document. P1 items can be deferred. The report viewer previews WW-16. The interactive operator UI is pending.
 
-See the [validation record](../../validation.md). The next feature is WW-11. WW-03 passed the independent PostgreSQL and Docker Compose checks.
+See the [validation record](../../validation.md). The next feature is WW-12. WW-03 passed the independent PostgreSQL and Docker Compose checks.
 
 ## Week 1
 
@@ -88,7 +88,7 @@ See the [validation record](../../validation.md). The next feature is WW-11. WW-
   - P0 · 4 h · Requires WW-07
   - _Requirements: 5.3, 10.3_
 
-- [ ] 11. WW-11 · Recover without redispatch
+- [x] 11. WW-11 · Recover without redispatch
   - Add restart scan, bounded read jobs, generation checks and operator review disposition. Preserve unresolved claims.
   - Acceptance — A killed winner cannot trigger another send. A late observer cannot overwrite a newer result.
   - Test — Kill a disposable gateway after claim and after fixture commit. Restart with the same DB. Inspect independent send and effect counts.

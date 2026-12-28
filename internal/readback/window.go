@@ -52,6 +52,14 @@ func (w Window) Matches(handle string, contract verify.Contract) bool {
 	return w.run != "" && w.contract == contract && contract.Valid() && w.operation == handle
 }
 
+func (w Window) RunID() string { return w.run }
+
+// ObserveSaved reads the original claim scope without capturing a new baseline.
+// It returns evidence only, never a Window suitable for a new dispatch.
+func ObserveSaved(ctx context.Context, db *pgx.Conn, run, op string, contract verify.Contract) Evidence {
+	return Window{run: run, operation: op, contract: contract}.Observe(ctx, db)
+}
+
 func (w Window) Version() int64 { return int64(w.contract.Version) }
 
 // The left join distinguishes a real empty window from an unavailable one.

@@ -41,6 +41,8 @@ type walkTarget struct {
 	reply             string
 }
 
+func (t *walkTarget) Baseline() readback.Window { return t.window }
+
 func (t *walkTarget) Version(_ context.Context, ticket string) (int64, error) {
 	if ticket != t.expected.Ticket {
 		return 0, errWalk

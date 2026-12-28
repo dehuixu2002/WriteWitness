@@ -79,7 +79,7 @@ func TestReplayVerdicts(t *testing.T) {
 			e[5].Kind, e[5].Reason = "verdict."+tc.state, tc.reason
 			h := snapshot(e)
 			original := slices.Clone(h.Events)
-			want := Projection{sampleOperation, 4, tc.state, true, tc.window, tc.changes, tc.reason}
+			want := Projection{sampleOperation, 4, tc.state, true, tc.window, tc.changes, tc.reason, ""}
 			for range 2 {
 				ops, err := Replay(h)
 				if err != nil || len(ops) != 1 || ops[0] != want || !slices.Equal(original, h.Events) {

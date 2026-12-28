@@ -25,16 +25,18 @@ CREATE TABLE journal.events (
         OR (stage=2 AND kind='policy.review_required')
         OR (stage=3 AND kind IN ('review.approved','review.denied'))
         OR (stage=4 AND kind='dispatch.claimed')
-        OR (stage=5 AND kind='readback.observed')
-        OR (stage=6 AND kind IN ('verdict.CONFIRMED','verdict.NO_EFFECT','verdict.CONFLICT','verdict.UNKNOWN'))),
+        OR (stage IN (5,7,9,11) AND kind='readback.observed')
+        OR (stage IN (7,9,11,13) AND kind='review.required')
+        OR (stage IN (8,10,12,14) AND kind='review.acknowledged')
+        OR (stage IN (6,8,10,12) AND kind IN ('verdict.CONFIRMED','verdict.NO_EFFECT','verdict.CONFLICT','verdict.UNKNOWN'))),
     CHECK ((deadline_us>0)=(kind IN ('proposal.created','review.approved'))),
-    CHECK ((stage=5 AND ((window_state='unavailable' AND changes=-1)
+    CHECK ((kind='readback.observed' AND ((window_state='unavailable' AND changes=-1)
            OR (window_state IN ('open','closed') AND changes BETWEEN 0 AND 2)))
-        OR (stage<>5 AND window_state='' AND changes=-1)),
-    CHECK ((stage=6 AND reason IN ('exact_change','final_empty','wrong_ticket','wrong_visibility','wrong_body',
+        OR (kind<>'readback.observed' AND window_state='' AND changes=-1)),
+    CHECK ((kind LIKE 'verdict.%' AND reason IN ('exact_change','final_empty','wrong_ticket','wrong_visibility','wrong_body',
         'duplicate_creation','collateral_change','observation_unavailable','missing_visibility','missing_body',
         'missing_ticket','missing_note_id','open_window','incomplete_history','missing_identity','inconsistent_change',
-        'incomplete_scope','missing_fields','untrusted_observation')) OR (stage<>6 AND reason=''))
+        'incomplete_scope','missing_fields','untrusted_observation')) OR (kind NOT LIKE 'verdict.%' AND reason=''))
 );
 
 -- Called only from owner-controlled triggers/functions. The row lock lasts
@@ -55,7 +57,11 @@ BEGIN
     SELECT h.* INTO STRICT s FROM journal.streams h JOIN journal.proposals p USING(workspace,run_id)
         WHERE p.handle=op FOR UPDATE OF h;
     IF step>1 AND NOT EXISTS (SELECT FROM journal.events WHERE handle=op AND stage=step-1
-            AND (step<>4 OR kind='review.approved')) THEN
+            AND (step<>4 OR kind='review.approved')
+            AND (step<=6 OR CASE
+                WHEN action='review.acknowledged' THEN kind='review.required'
+                WHEN step%2=1 THEN kind='verdict.UNKNOWN'
+                ELSE kind='readback.observed' END)) THEN
         RAISE EXCEPTION 'missing prerequisite event';
     END IF;
     at_us:=(extract(epoch FROM clock_timestamp())*1000000)::bigint;

@@ -92,7 +92,7 @@ The trusted launcher binds the ticket, expected body, visibility and version to 
 
 Every target call goes through a separate MCP `add_note` subprocess. The child receives its fixture login and run binding through a private descriptor. Each run has an immutable baseline and a fresh ID. The insert trigger checks that the run and operation still own the active window. A target may exit after committing the change but before sending a receipt. A fresh proposal process reads the saved outcome in the restart case.
 
-After dispatch the gateway records one bounded initial observation for a claimed handle and advances its event stream in the same transaction. A repeated execution sees the recorded status, including UNKNOWN. After a decision the harness compares target calls and grader counts before and after a repeat. A declined proposal has no claim or journal observation. The test separately closes and reads the target window to verify absence. Crash recovery and re-observation are later milestones.
+After dispatch the gateway records one bounded initial observation for a claimed handle and advances its event stream in the same transaction. A repeated execution sees the recorded status, including UNKNOWN. After a decision the harness compares target calls and grader counts before and after a repeat. A declined proposal has no claim or journal observation. The test separately closes and reads the target window to verify absence. WW-11 covers re-observation after a process exits.
 
 ## WW-10 · Journal replay
 
@@ -112,6 +112,20 @@ The observer provides a summary from the same target snapshot used for the verdi
 The exporter uses a read-only repeatable-read transaction, pages of 16 and a maximum of 128 events. Every page must agree on stream, head, cutoff and checksum. The bounded CLI rejects incomplete snapshots, gaps, unexpected fields, wrong stage order and invalid reason codes. Its pure reducer uses the recorded cutoff and deadlines for pending and approved operations. It returns operations in creation order. Later policy changes or reviewer revocations are live authorization checks outside this historical projection. Replay never reevaluates eligibility to send.
 
 The stream head stores a rolling SHA-256 checksum over the previous value and the typed event fields. The export includes the cutoff in the final checksum. This detects accidental edits or drift relative to the recorded head. Anyone able to replace both the archive and its checksum can supply a different history. This lab assumes a trusted database owner, gateway and export path. It has no external signature or independent timestamp service.
+
+## WW-11 · Restart and read-only recovery
+
+The claim transaction saves the UUID of the target window captured before dispatch and creates a due read. The identity of the window, the reviewed note and the baseline version survive a gateway exit. Recovery reconstructs the verification contract from the immutable enrollment and payload. It cannot create, reset or seal a target window. The observer looks up the original UUID, handle and baseline together. Rotation, missing data or an unavailable observer produces UNKNOWN.
+
+Each invocation of `ww recover WORKSPACE RUN` takes up to eight due jobs in one workspace and run. A fresh CLI opens only a journal gateway connection and a target observer connection. It has no target writer. This trusted path shares the gateway's journal privileges. It does not provide a separate database security boundary against a malicious gateway.
+
+1. The live inspector uses generation 0. A read becomes eligible one second after the claim or an inconclusive result. An eligible job remains queued until a sweep takes it.
+2. A sweep locks due rows with `SKIP LOCKED` and commits the new generations before reading the target. Each recovery read has a two-second timeout within a 24-second sweep. A lease becomes eligible for replacement after 30 seconds. Replacement fences an earlier reader even if its response arrives first.
+3. Under the queue row lock, the database matches the binding, handle, target UUID and generation. Each generation can append one result. Only UNKNOWN allows another read. Generations count leases, whereas committed attempts determine event positions and public versions. This keeps the journal contiguous after a crashed reader.
+4. The third recovery lease is final. If its worker disappears, a later sweep records unavailable evidence and escalates the operation. If the worker reports UNKNOWN, the same transaction appends `review.required`. In both paths the queue entry disappears and the claim stays spent.
+5. An active workspace reviewer can acknowledge the displayed version once. This adds `review.acknowledged` and increments the version. Neither the verdict nor the original grant changes. A stale view must refresh.
+
+This is a manually triggered lab sweep. It needs the original databases and a trusted launcher. Stopping the sweeps leaves work pending. A crash before the send can leave an approved write permanently unperformed.
 
 ## Future persistent path
 
