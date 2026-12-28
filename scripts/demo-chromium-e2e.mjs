@@ -13,6 +13,7 @@ import path from "node:path"
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 const launcher = path.join(root, "scripts", "demo-lab.sh")
+const requireChromium = process.argv.includes("--require-chromium")
 const summaryPath = process.env.WW_CHROMIUM_SUMMARY || ""
 
 function findChromium() {
@@ -192,6 +193,14 @@ async function waitForWsUrl(proc) {
 async function main() {
   const chromeBin = findChromium()
   if (!chromeBin) {
+    if (requireChromium) {
+      console.error("FAIL: standalone Chromium binary required (--require-chromium) but not found")
+      if (summaryPath) {
+        fs.mkdirSync(path.dirname(summaryPath), { recursive: true })
+        fs.writeFileSync(summaryPath, JSON.stringify({ schema: "ww.demo-chromium.v1", status: "missing", reason: "chromium_unavailable" }, null, 2) + "\n")
+      }
+      process.exit(1)
+    }
     console.log("SKIPPED: standalone Chromium binary not found (set WW_CHROMIUM_BIN to enable)")
     if (summaryPath) {
       fs.mkdirSync(path.dirname(summaryPath), { recursive: true })
@@ -200,7 +209,8 @@ async function main() {
     process.exit(0)
   }
 
-  const suffix = Math.random().toString(16).slice(2, 8)
+  const runTag = (process.env.WW_DEMO_RUN_ID || "").replace(/[^a-z0-9]/gi, "").toLowerCase().slice(-8)
+  const suffix = (runTag ? `${runTag}-` : "") + Math.random().toString(16).slice(2, 6)
   const project = `ww-demo-cr-${suffix}`
   const port = await getFreePort()
   const base = `http://127.0.0.1:${port}`

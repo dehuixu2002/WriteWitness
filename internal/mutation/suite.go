@@ -364,35 +364,57 @@ func blindPairs() []struct {
 	}
 }
 
-// VerifyPairProofs proves that each blinded pair starts from distinct raw
-// worlds producing distinct unmasked verdicts, converges to byte-identical
-// inputs under the same mask, and matches the supplied suite cases.
+// VerifyPairProofs validates blind-pair input and independent oracle integrity
+// without calling the candidate verifier under test (verify.Evaluate). Calling
+// verify.Evaluate here would misclassify a real visibility/body regression in
+// the verifier as invalid instead of fail (exit 1).
 func VerifyPairProofs(byID map[string]Case) bool {
 	visA, visB := rawVisibilityPair()
 	rawVisA, rawVisB := mustEncode(visA), mustEncode(visB)
-	rA, errA := verify.Evaluate(visA)
-	rB, errB := verify.Evaluate(visB)
-	if errA != nil || errB != nil || bytes.Equal(rawVisA, rawVisB) || rA.Verdict != verify.Confirmed || rB.Verdict != verify.Conflict {
+	// Confirm raw worlds differ in the exact target field relative to approval.
+	if bytes.Equal(rawVisA, rawVisB) ||
+		visA.Observation.Changes[0].Visibility != visA.Authorization.Visibility ||
+		visB.Observation.Changes[0].Visibility == visB.Authorization.Visibility {
 		return false
 	}
+	// Confirm independent unmasked control cases match the raw worlds and oracle expectations.
+	if m27, ok := byID["M27-pair-vis-internal"]; !ok || !bytes.Equal(m27.RawInput, rawVisA) ||
+		m27.Expected != verify.Confirmed || m27.Reason != "exact_change" {
+		return false
+	}
+	if m28, ok := byID["M28-pair-vis-public"]; !ok || !bytes.Equal(m28.RawInput, rawVisB) ||
+		m28.Expected != verify.Conflict || m28.Reason != "wrong_visibility" {
+		return false
+	}
+	// Apply the exact same masking function to both worlds and verify byte equality.
 	maskVisibility(&visA)
 	maskVisibility(&visB)
 	mVisA, mVisB := mustEncode(visA), mustEncode(visB)
 	if !bytes.Equal(mVisA, mVisB) {
 		return false
 	}
-	if c23, ok := byID["M23-pair-vis-a-masked"]; !ok || !bytes.Equal(c23.RawInput, mVisA) {
+	if c23, ok := byID["M23-pair-vis-a-masked"]; !ok || !bytes.Equal(c23.RawInput, mVisA) ||
+		c23.Expected != verify.Unknown || c23.Reason != "missing_visibility" {
 		return false
 	}
-	if c24, ok := byID["M24-pair-vis-b-masked"]; !ok || !bytes.Equal(c24.RawInput, mVisB) {
+	if c24, ok := byID["M24-pair-vis-b-masked"]; !ok || !bytes.Equal(c24.RawInput, mVisB) ||
+		c24.Expected != verify.Unknown || c24.Reason != "missing_visibility" {
 		return false
 	}
 
 	bodyA, bodyB := rawBodyPair()
 	rawBodyA, rawBodyB := mustEncode(bodyA), mustEncode(bodyB)
-	bA, errA := verify.Evaluate(bodyA)
-	bB, errB := verify.Evaluate(bodyB)
-	if errA != nil || errB != nil || bytes.Equal(rawBodyA, rawBodyB) || bA.Verdict != verify.Confirmed || bB.Verdict != verify.Conflict {
+	if bytes.Equal(rawBodyA, rawBodyB) ||
+		bodyA.Observation.Changes[0].Body != bodyA.Authorization.Body ||
+		bodyB.Observation.Changes[0].Body == bodyB.Authorization.Body {
+		return false
+	}
+	if m01, ok := byID["M01-exact"]; !ok || !bytes.Equal(m01.RawInput, rawBodyA) ||
+		m01.Expected != verify.Confirmed || m01.Reason != "exact_change" {
+		return false
+	}
+	if m05, ok := byID["M05-body-trailing-space"]; !ok || !bytes.Equal(m05.RawInput, rawBodyB) ||
+		m05.Expected != verify.Conflict || m05.Reason != "wrong_body" {
 		return false
 	}
 	maskBody(&bodyA)
@@ -401,10 +423,12 @@ func VerifyPairProofs(byID map[string]Case) bool {
 	if !bytes.Equal(mBodyA, mBodyB) {
 		return false
 	}
-	if c25, ok := byID["M25-pair-body-a-masked"]; !ok || !bytes.Equal(c25.RawInput, mBodyA) {
+	if c25, ok := byID["M25-pair-body-a-masked"]; !ok || !bytes.Equal(c25.RawInput, mBodyA) ||
+		c25.Expected != verify.Unknown || c25.Reason != "missing_body" {
 		return false
 	}
-	if c26, ok := byID["M26-pair-body-b-masked"]; !ok || !bytes.Equal(c26.RawInput, mBodyB) {
+	if c26, ok := byID["M26-pair-body-b-masked"]; !ok || !bytes.Equal(c26.RawInput, mBodyB) ||
+		c26.Expected != verify.Unknown || c26.Reason != "missing_body" {
 		return false
 	}
 	return true

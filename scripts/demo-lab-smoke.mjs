@@ -120,7 +120,8 @@ async function waitForLiveSettled(base) {
 }
 
 async function main() {
-  const suffix = Math.random().toString(16).slice(2, 8)
+  const runTag = (process.env.WW_DEMO_RUN_ID || "").replace(/[^a-z0-9]/gi, "").toLowerCase().slice(-8)
+  const suffix = (runTag ? `${runTag}-` : "") + Math.random().toString(16).slice(2, 6)
   const projA = `ww-demo-sa-${suffix}`
   const projB = `ww-demo-sb-${suffix}`
   const projConflict = `ww-demo-cf-${suffix}`

@@ -209,6 +209,76 @@ func TestNegativeControlsFailAndInvalidExitCodes(t *testing.T) {
 	if b10.Report.ExitCode != report.ExitInvalid || strings.Contains(string(b10.Markdown), "<script>") {
 		t.Fatalf("unsafe candidate name was not blocked/escaped: exit=%d md=%s", b10.Report.ExitCode, b10.Markdown)
 	}
+
+	// 10. All 4 WW-19 internal report.Build boundary anomalies must return invalid/2.
+	sEmpty := officialPass()
+	sEmpty.Status = ""
+	if b := report.Build(sEmpty, report.Meta{}); b.Report.ExitCode != report.ExitInvalid {
+		t.Fatalf("empty status must be invalid/2, got %d", b.Report.ExitCode)
+	}
+	sCount := officialPass()
+	sCount.Candidates[0].Attempted = 27
+	sCount.Candidates[0].ValidPredictions = 27
+	if b := report.Build(sCount, report.Meta{}); b.Report.ExitCode != report.ExitInvalid {
+		t.Fatalf("valid<exact must be invalid/2, got %d", b.Report.ExitCode)
+	}
+	sDup := officialPass()
+	sDup.Candidates[4] = sDup.Candidates[3]
+	if b := report.Build(sDup, report.Meta{}); b.Report.ExitCode != report.ExitInvalid {
+		t.Fatalf("duplicate candidate must be invalid/2, got %d", b.Report.ExitCode)
+	}
+	sPairs := officialPass()
+	sPairs.BlindPairsChecked = 0
+	if b := report.Build(sPairs, report.Meta{}); b.Report.ExitCode != report.ExitInvalid {
+		t.Fatalf("BlindPairsChecked=0 must be invalid/2, got %d", b.Report.ExitCode)
+	}
+
+	// 11. Contradictory fail/invalid status without candidate-level explanation => invalid/2 + JUnit error.
+	for _, st := range []string{mutation.StatusFail, mutation.StatusInvalid} {
+		sContra := officialPass()
+		sContra.Status = st
+		sContra.OK = false
+		bc := report.Build(sContra, report.Meta{})
+		if bc.Report.ExitCode != report.ExitInvalid {
+			t.Fatalf("contradictory status=%s must be invalid/2, got %d", st, bc.Report.ExitCode)
+		}
+		var j struct {
+			Fail int `xml:"failures,attr"`
+			Errs int `xml:"errors,attr"`
+		}
+		if err := xml.Unmarshal(bc.JUnit, &j); err != nil || j.Errs == 0 {
+			t.Fatalf("contradictory status=%s JUnit must record error: %+v err=%v", st, j, err)
+		}
+	}
+
+	// 12. Verify repro commands never short-circuit with `&&` and masked case points to masked input-01.
+	badRefMask := append([]mutation.CandidateSpec{}, specs...)
+	badRefMask[0].Run = func(in verify.Input) (verify.Result, error) {
+		res, err := verify.Evaluate(in)
+		if res.Reason == "missing_visibility" {
+			return verify.Result{Verdict: verify.Confirmed, Reason: "exact_change"}, nil
+		}
+		return res, err
+	}
+	bm := report.Build(mutation.Run(cases, badRefMask), report.Meta{})
+	if bm.Report.ExitCode != report.ExitFail || len(bm.Report.MinimalFailingPairs) == 0 {
+		t.Fatalf("expected fail/1 on masked visibility regression: %+v", bm.Report)
+	}
+	if bm.Report.MinimalFailingPairs[0].ReproCommand != "bin/ww check < bench/visibility/inputs/input-01.json" {
+		t.Fatalf("expected masked input-01 repro command, got %q", bm.Report.MinimalFailingPairs[0].ReproCommand)
+	}
+	if strings.Contains(bm.Report.MinimalFailingPairs[0].ReproCommand, "&&") {
+		t.Fatalf("repro command must not short-circuit on &&: %q", bm.Report.MinimalFailingPairs[0].ReproCommand)
+	}
+
+	// 13. Simultaneous invalid evidence AND reference regression preserves both diagnostics.
+	bothBadCases := append([]mutation.Case{}, cases...)
+	bothBadCases[2].RawInput = bothBadCases[0].RawInput // M03 drift => invalid
+	bBoth := report.Build(mutation.Run(bothBadCases, badRef), report.Meta{})
+	if bBoth.Report.ExitCode != report.ExitInvalid || !bBoth.Report.ReferenceRegressed || len(bBoth.Report.MinimalFailingPairs) == 0 {
+		t.Fatalf("simultaneous invalid+regression must preserve both diagnostics: invalid=%v refReg=%v pairs=%d",
+			bBoth.Report.InvalidReasons, bBoth.Report.ReferenceRegressed, len(bBoth.Report.MinimalFailingPairs))
+	}
 }
 
 func TestExecutableVerifyReportThreeExitStatesViaOverlay(t *testing.T) {

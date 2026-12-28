@@ -174,10 +174,18 @@ func safeStringOrReject(s string, pat *regexp.Regexp) (string, string) {
 }
 
 func reproForCase(caseID string) string {
-	if strings.Contains(caseID, "visibility") || strings.Contains(caseID, "M23") || strings.Contains(caseID, "M24") || strings.Contains(caseID, "M28") {
-		return "bin/ww mutate && bin/ww check < bench/visibility/inputs/input-04.json"
+	switch caseID {
+	case "M23-pair-vis-a-masked":
+		return "bin/ww check < bench/visibility/inputs/input-01.json"
+	case "M24-pair-vis-b-masked":
+		return "bin/ww check < bench/visibility/inputs/input-02.json"
+	case "M01-exact", "M27-pair-vis-internal":
+		return "bin/ww check < bench/visibility/inputs/input-03.json"
+	case "M04-visibility-public", "M28-pair-vis-public":
+		return "bin/ww check < bench/visibility/inputs/input-04.json"
+	default:
+		return "bin/ww mutate"
 	}
-	return "bin/ww mutate"
 }
 
 // Build validates a single SuiteReport and deterministically produces the
@@ -229,6 +237,14 @@ func Build(suite mutation.SuiteReport, meta Meta) Bundle {
 	if suite.TotalCases != 28 {
 		invalid = append(invalid, "unexpected_total_cases")
 	}
+	if suite.BlindPairsChecked != 2 {
+		invalid = append(invalid, "unexpected_blind_pairs_checked")
+	}
+	switch suite.Status {
+	case mutation.StatusPass, mutation.StatusFail, mutation.StatusInvalid:
+	default:
+		invalid = append(invalid, "invalid_suite_status")
+	}
 	if len(suite.Candidates) == 0 {
 		invalid = append(invalid, "missing_candidates")
 	}
@@ -244,6 +260,13 @@ func Build(suite mutation.SuiteReport, meta Meta) Bundle {
 		}
 	}
 
+	_, wantCands := mutation.OfficialManifest()
+	wantCandRole := make(map[string]string, len(wantCands))
+	for _, mc := range wantCands {
+		wantCandRole[mc.Name] = mc.Role
+	}
+	seenCandNames := make(map[string]bool, len(suite.Candidates))
+
 	refCount, baseCount, mutCount := 0, 0, 0
 	for _, c := range suite.Candidates {
 		name, badName := safeStringOrReject(c.Name, safeIDPattern)
@@ -257,6 +280,48 @@ func Build(suite mutation.SuiteReport, meta Meta) Bundle {
 		}
 		if badStatus != "" {
 			invalid = append(invalid, badStatus)
+		}
+		if seenCandNames[name] {
+			invalid = append(invalid, "duplicate_candidate:"+name)
+		}
+		seenCandNames[name] = true
+		if wantRole, ok := wantCandRole[name]; !ok {
+			invalid = append(invalid, "unexpected_candidate:"+name)
+		} else if role != wantRole {
+			invalid = append(invalid, "role_mismatch:"+name)
+		}
+
+		// Verify numerical count and fraction invariants strictly.
+		if c.Total != suite.TotalCases || c.Attempted < 0 || c.ValidPredictions < 0 ||
+			c.Errors < 0 || c.Unresolved < 0 || c.VerdictMatches < 0 || c.ExactMatches < 0 ||
+			c.FalseConfirmations < 0 || c.FalseConflicts < 0 || c.FalseAbstentions < 0 {
+			invalid = append(invalid, "invalid_candidate_counts:"+name)
+		} else if c.Attempted != c.Total || c.ValidPredictions > c.Attempted ||
+			c.ValidPredictions+c.Errors+c.Unresolved != c.Attempted ||
+			c.VerdictMatches > c.ValidPredictions || c.ExactMatches > c.VerdictMatches ||
+			c.FalseConfirmations+c.FalseConflicts+c.FalseAbstentions > c.ValidPredictions {
+			invalid = append(invalid, "inconsistent_candidate_denominators:"+name)
+		}
+		// Verify candidate status matches passed/killed flags.
+		switch status {
+		case "passed":
+			if !c.Passed || c.Killed || c.ExactMatches != c.Total || c.Errors > 0 || c.Unresolved > 0 || !c.BlindPairEqual {
+				invalid = append(invalid, "inconsistent_candidate_status:"+name)
+			}
+		case "failed":
+			if role != "reference" || c.Passed || !c.Killed {
+				invalid = append(invalid, "inconsistent_candidate_status:"+name)
+			}
+		case "killed":
+			if role == "reference" || c.Passed || !c.Killed {
+				invalid = append(invalid, "inconsistent_candidate_status:"+name)
+			}
+		case mutation.StatusInvalid:
+			if c.Passed || c.Killed {
+				invalid = append(invalid, "inconsistent_candidate_status:"+name)
+			}
+		default:
+			invalid = append(invalid, "unknown_candidate_status:"+name)
 		}
 
 		cs := CandidateSummary{
@@ -328,8 +393,8 @@ func Build(suite mutation.SuiteReport, meta Meta) Bundle {
 			default:
 				cs.Breakdown.VerdictErrors++
 			}
-			// Keep the first failure for any reference regression or invalid candidate.
-			if pickedFailure == nil && (role == "reference" || kind == "invalid_execution") {
+			// Keep the first failure for any reference regression, surviving control, or invalid candidate.
+			if pickedFailure == nil && (role == "reference" || kind == "invalid_execution" || !c.Killed) {
 				pickedFailure = &MinimalFailure{
 					Candidate: name, Role: role, CaseID: cid, PairID: pid, Category: cat,
 					Kind: kind, Expected: exp, ExpectedReason: expR, Got: got, GotReason: gotR,
@@ -367,8 +432,23 @@ func Build(suite mutation.SuiteReport, meta Meta) Bundle {
 		}
 	}
 
+	for _, mc := range wantCands {
+		if !seenCandNames[mc.Name] {
+			invalid = append(invalid, "missing_candidate:"+mc.Name)
+		}
+	}
 	if refCount != 1 || baseCount != 2 || mutCount != 6 {
 		invalid = append(invalid, fmt.Sprintf("invalid_candidate_composition:ref=%d,base=%d,mut=%d", refCount, baseCount, mutCount))
+	}
+	// Check suite-level status/OK consistency against candidate-level findings.
+	if suite.Status == mutation.StatusPass && (!suite.OK || rep.ReferenceRegressed || len(rep.SurvivingControls) > 0 || len(invalid) > 0) {
+		invalid = append(invalid, "inconsistent_suite_status")
+	}
+	if suite.Status == mutation.StatusFail && (suite.OK || (!rep.ReferenceRegressed && len(rep.SurvivingControls) == 0)) {
+		invalid = append(invalid, "inconsistent_suite_status")
+	}
+	if suite.Status == mutation.StatusInvalid && suite.OK {
+		invalid = append(invalid, "inconsistent_suite_status")
 	}
 
 	// Deduplicate invalid reasons preserving order.
@@ -478,33 +558,19 @@ func renderJUnit(rep Report) []byte {
 	var cases []junitCase
 	failures, errs := 0, 0
 
-	// Suite-level manifest and invariant check.
-	inv := junitCase{ClassName: "writewitness.mutation.gate", Name: "manifest-and-invariants"}
-	if rep.Status == mutation.StatusInvalid && len(rep.InvalidReasons) > 0 {
-		errs++
-		inv.Error = &junitMessage{
-			Type:    "invalid",
-			Message: strings.Join(rep.InvalidReasons, ", "),
-			Text:    fmt.Sprintf("schema=%s manifest=%s status=%s", rep.SuiteSchema, rep.ManifestVersion, rep.Status),
-		}
-	} else if !rep.BlindPairProofsOK || !rep.BlindPairsByteEqual || !rep.RestorationEqual {
-		failures++
-		inv.Failure = &junitMessage{
-			Type:    "invariant_failure",
-			Message: "blind-pair or restoration proof failed",
-		}
-	}
-	cases = append(cases, inv)
-
+	// Emit candidate-level cases first so we know whether any failure/error was already recorded.
+	candFailures, candErrors := 0, 0
 	all := make([]CandidateSummary, 0, len(rep.Reference)+len(rep.Baselines)+len(rep.Mutants))
 	all = append(all, rep.Reference...)
 	all = append(all, rep.Baselines...)
 	all = append(all, rep.Mutants...)
+	var candCases []junitCase
 	for _, c := range all {
 		tc := junitCase{ClassName: "writewitness.mutation." + c.Role, Name: c.Name}
 		switch {
 		case c.Status == mutation.StatusInvalid || c.Errors > 0 || c.Unresolved > 0 || c.ValidPredictions == 0 || !c.BlindPairComparable:
 			errs++
+			candErrors++
 			tc.Error = &junitMessage{
 				Type:    "invalid_execution",
 				Message: fmt.Sprintf("attempted=%d valid=%d errors=%d unresolved=%d", c.Attempted, c.ValidPredictions, c.Errors, c.Unresolved),
@@ -512,19 +578,52 @@ func renderJUnit(rep Report) []byte {
 			}
 		case c.Role == "reference" && !c.Passed:
 			failures++
+			candFailures++
 			tc.Failure = &junitMessage{
 				Type:    "reference_regression",
 				Message: fmt.Sprintf("exact=%s verdict=%s fc=%d fconf=%d fabst=%d", c.ExactRate, c.VerdictRate, c.FalseConfirmations, c.FalseConflicts, c.FalseAbstentions),
 			}
 		case c.ExpectedKilled && !c.Killed:
 			failures++
+			candFailures++
 			tc.Failure = &junitMessage{
 				Type:    "surviving_control",
 				Message: fmt.Sprintf("expected killed control survived: exact=%s verdict=%s", c.ExactRate, c.VerdictRate),
 			}
 		}
-		cases = append(cases, tc)
+		candCases = append(candCases, tc)
 	}
+
+	// Suite-level manifest and invariant check: avoid double-counting when invalid reasons
+	// are purely candidate-level execution errors, while guaranteeing every non-pass suite
+	// emits at least one <failure> or <error>.
+	var suiteReasons []string
+	for _, r := range rep.InvalidReasons {
+		if !strings.HasPrefix(r, "invalid_candidate:") {
+			suiteReasons = append(suiteReasons, r)
+		}
+	}
+	inv := junitCase{ClassName: "writewitness.mutation.gate", Name: "manifest-and-invariants"}
+	if len(suiteReasons) > 0 || (rep.Status == mutation.StatusInvalid && candErrors == 0) {
+		errs++
+		msg := strings.Join(suiteReasons, ", ")
+		if msg == "" {
+			msg = strings.Join(rep.InvalidReasons, ", ")
+		}
+		inv.Error = &junitMessage{
+			Type:    "invalid",
+			Message: msg,
+			Text:    fmt.Sprintf("schema=%s manifest=%s status=%s", rep.SuiteSchema, rep.ManifestVersion, rep.Status),
+		}
+	} else if (!rep.BlindPairProofsOK || !rep.BlindPairsByteEqual || !rep.RestorationEqual) || (rep.Status == mutation.StatusFail && candFailures == 0) {
+		failures++
+		inv.Failure = &junitMessage{
+			Type:    "invariant_failure",
+			Message: "suite failed without candidate-level failure",
+		}
+	}
+	cases = append(cases, inv)
+	cases = append(cases, candCases...)
 
 	doc := junitSuites{
 		Name:  "WriteWitness WW-19",

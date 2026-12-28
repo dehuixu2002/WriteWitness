@@ -51,42 +51,47 @@ jobs:
           node-version: '24'
       - name: Run WW-18 demo-lab smoke (fresh x2, retained restart, missing manifest, partial init)
         env:
-          WW_DEMO_SMOKE_SUMMARY: ${{ runner.temp }}/ww-demo-smoke-summary.json
+          WW_DEMO_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          WW_DEMO_SMOKE_SUMMARY: ${{ runner.temp }}/ww-demo-smoke-${{ github.run_id }}-${{ github.run_attempt }}.json
         run: node scripts/demo-lab-smoke.mjs
       - name: Run WW-18 automated dual-context Chromium E2E
         env:
-          WW_CHROMIUM_SUMMARY: ${{ runner.temp }}/ww-demo-chromium-summary.json
-        run: node scripts/demo-chromium-e2e.mjs
+          WW_DEMO_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          WW_CHROMIUM_SUMMARY: ${{ runner.temp }}/ww-demo-chromium-${{ github.run_id }}-${{ github.run_attempt }}.json
+        run: node scripts/demo-chromium-e2e.mjs --require-chromium
       - name: Publish sanitized demo summary and verify scoped cleanup
         if: always()
         shell: bash
+        env:
+          RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           {
             echo "## WW-18 Demo Smoke Summary (synthetic / automated)"
-            if [ -f "$RUNNER_TEMP/ww-demo-smoke-summary.json" ]; then
+            if [ -f "$RUNNER_TEMP/ww-demo-smoke-${RUN_TAG}.json" ]; then
               echo '```json'
-              cat "$RUNNER_TEMP/ww-demo-smoke-summary.json"
+              cat "$RUNNER_TEMP/ww-demo-smoke-${RUN_TAG}.json"
               echo '```'
             else
               echo "smoke summary unavailable"
             fi
-            if [ -f "$RUNNER_TEMP/ww-demo-chromium-summary.json" ]; then
+            if [ -f "$RUNNER_TEMP/ww-demo-chromium-${RUN_TAG}.json" ]; then
               echo '```json'
-              cat "$RUNNER_TEMP/ww-demo-chromium-summary.json"
+              cat "$RUNNER_TEMP/ww-demo-chromium-${RUN_TAG}.json"
               echo '```'
             else
               echo "chromium summary unavailable"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-          # Ensure no labeled demo containers or volumes leaked on failure/cancel.
-          for cid in $(docker ps -aq --filter "label=com.writewitness.demo=true"); do
+          # Ensure no demo resources created by this specific run leaked on failure/cancel.
+          short_tag="$(echo "$RUN_TAG" | tr -cd 'a-zA-Z0-9' | tr '[:upper:]' '[:lower:]' | tail -c 8)"
+          for cid in $(docker ps -aq --filter "label=com.writewitness.demo=true" --filter "name=-${short_tag}-"); do
             docker rm -f "$cid" >/dev/null 2>&1 || true
           done
-          for vid in $(docker volume ls -q --filter "label=com.writewitness.demo=true"); do
+          for vid in $(docker volume ls -q --filter "label=com.writewitness.demo=true" --filter "name=-${short_tag}-"); do
             docker volume rm -f "$vid" >/dev/null 2>&1 || true
           done
-          for nid in $(docker network ls -q --filter "label=com.writewitness.demo=true"); do
+          for nid in $(docker network ls -q --filter "label=com.writewitness.demo=true" --filter "name=-${short_tag}-"); do
             docker network rm "$nid" >/dev/null 2>&1 || true
           done
 
@@ -105,16 +110,20 @@ jobs:
       - name: Run WW-19 single-pass regression report gate
         env:
           WW_REPORT_REVISION: ${{ github.sha }}
+          WW_REPORT_DIR: artifacts/verify-report-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
+          rm -rf "$WW_REPORT_DIR"
           go build -trimpath -o bin/ww ./cmd/ww
-          bin/ww verify-report --out-dir artifacts/verify-report --source github-actions > /dev/null
+          bin/ww verify-report --out-dir "$WW_REPORT_DIR" --source github-actions > /dev/null
       - name: Publish safe Markdown summary
         if: always()
         shell: bash
+        env:
+          WW_REPORT_DIR: artifacts/verify-report-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          summary="artifacts/verify-report/summary.md"
+          summary="$WW_REPORT_DIR/summary.md"
           if [ -s "$summary" ] && head -n 1 "$summary" | grep -qx '## WriteWitness PR Regression Report'; then
             cat "$summary" >> "$GITHUB_STEP_SUMMARY"
           else
