@@ -116,6 +116,24 @@ jobs:
           rm -rf "$WW_REPORT_DIR"
           go build -trimpath -o bin/ww ./cmd/ww
           bin/ww verify-report --out-dir "$WW_REPORT_DIR" --source github-actions > /dev/null
+      - name: Run WW-20 through WW-25 deterministic non-skip gates
+        env:
+          WW_CLI_BIN: ${{ github.workspace }}/bin/ww
+        run: |
+          set -euo pipefail
+          make policy-replay-test
+          make host-contract
+          make bench-fault-smoke
+          make bench-perf-smoke
+          make budget-test
+          make pilot-check
+          make pilot-local
+          # Verify clean-checkout tests ran without skipping.
+          go test -count=1 -v -run 'TestRealStdioHostAdapterDiscoveryAndProtocolCheck|TestFaultMatrixSixSubprocessBarriersSmoke|TestCompiledVerifierOverlaysClassifyAsFail' ./internal/hostcontract ./internal/faultmatrix ./internal/report | tee "$RUNNER_TEMP/ww-nonskip.log"
+          if grep -q -- '--- SKIP:' "$RUNNER_TEMP/ww-nonskip.log"; then
+            echo "unexpected SKIP in required gate tests" >&2
+            exit 1
+          fi
       - name: Publish safe Markdown summary
         if: always()
         shell: bash

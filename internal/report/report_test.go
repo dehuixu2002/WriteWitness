@@ -341,3 +341,111 @@ func TestExecutableVerifyReportThreeExitStatesViaOverlay(t *testing.T) {
 		t.Fatalf("expected exit code 2 for invalid metadata, got %v", err2)
 	}
 }
+
+func TestCompiledVerifierOverlaysClassifyAsFail(t *testing.T) {
+	// Long-term regression guard for WW-19: modifying only `f.got != f.want` in
+	// internal/verify/verify.go to ignore visibility, body, or ticket MUST exit 1 (fail)
+	// with the exact failing case ID — never misclassified as invalid/2.
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyPath := filepath.Join(repoRoot, "internal/verify/verify.go")
+	origBytes, err := os.ReadFile(verifyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := string(origBytes)
+	anchor := "\t\t\t} else if f.got != f.want {"
+	if strings.Count(orig, anchor) != 1 {
+		t.Fatalf("expected unique anchor in verify.go, got %d", strings.Count(orig, anchor))
+	}
+
+	tmp := t.TempDir()
+	for _, tc := range []struct {
+		field    string
+		wantCase string
+	}{
+		{"visibility", "M04-visibility-public"},
+		{"body", "M05-body-trailing-space"},
+		{"ticket", "M07-wrong-ticket"},
+	} {
+		patched := strings.Replace(orig, anchor, "\t\t\t} else if f.got != f.want && f.name != \""+tc.field+"\" {", 1)
+		pFile := filepath.Join(tmp, "verify_"+tc.field+".go")
+		if err := os.WriteFile(pFile, []byte(patched), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ovFile := filepath.Join(tmp, "overlay_"+tc.field+".json")
+		ovBytes, _ := json.Marshal(map[string]any{"Replace": map[string]string{verifyPath: pFile}})
+		if err := os.WriteFile(ovFile, ovBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bin := filepath.Join(tmp, "ww_"+tc.field)
+		build := exec.Command("go", "build", "-overlay", ovFile, "-trimpath", "-o", bin, "./cmd/ww")
+		build.Dir = repoRoot
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("overlay build for %s failed: %v\n%s", tc.field, err, out)
+		}
+		outDir := filepath.Join(tmp, "rep_"+tc.field)
+		cmd := exec.Command(bin, "verify-report", "--out-dir", outDir, "--source", "overlay-test", "--revision", "head")
+		err := cmd.Run()
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			t.Fatalf("field %s overlay MUST exit 1 (fail), got %v", tc.field, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(outDir, "report.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rep report.Report
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			t.Fatal(err)
+		}
+		if rep.Status != mutation.StatusFail || !rep.ReferenceRegressed || !strings.Contains(string(raw), tc.wantCase) {
+			t.Fatalf("field %s overlay report mismatch: status=%s regressed=%v wantCase=%s",
+				tc.field, rep.Status, rep.ReferenceRegressed, tc.wantCase)
+		}
+	}
+
+	// Bad manifest version in compiled binary must exit 2 (invalid) unconditionally.
+	suitePath := filepath.Join(repoRoot, "internal/mutation/suite.go")
+	sBytes, err := os.ReadFile(suitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sAnchor := `{"M01-exact", "", "baseline", "CONFIRMED", "exact_change", "dd6c3a3474675f87b5d0cad0b55dc6c224a3680f04e51c7a3e6fc195891a53b5"}`
+	if strings.Count(string(sBytes), sAnchor) != 1 {
+		t.Fatalf("expected unique M01-exact manifest entry in suite.go")
+	}
+	sPatched := strings.Replace(string(sBytes), sAnchor, `{"M01-exact", "", "baseline", "CONFIRMED", "exact_change", "0000000000000000000000000000000000000000000000000000000000000000"}`, 1)
+	sFile := filepath.Join(tmp, "suite_bad.go")
+	if err := os.WriteFile(sFile, []byte(sPatched), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ovBad := filepath.Join(tmp, "overlay_bad_manifest.json")
+	ovBytes, _ := json.Marshal(map[string]any{"Replace": map[string]string{suitePath: sFile}})
+	if err := os.WriteFile(ovBad, ovBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binBad := filepath.Join(tmp, "ww_bad_manifest")
+	build := exec.Command("go", "build", "-overlay", ovBad, "-trimpath", "-o", binBad, "./cmd/ww")
+	build.Dir = repoRoot
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("bad manifest overlay build failed: %v\n%s", err, out)
+	}
+	outBad := filepath.Join(tmp, "rep_bad")
+	cmdBad := exec.Command(binBad, "verify-report", "--out-dir", outBad)
+	errBad := cmdBad.Run()
+	var eeBad *exec.ExitError
+	if !errors.As(errBad, &eeBad) || eeBad.ExitCode() != 2 {
+		t.Fatalf("tampered manifest MUST exit 2 (invalid), got %v", errBad)
+	}
+	rawBad, err := os.ReadFile(filepath.Join(outBad, "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repBad report.Report
+	if err := json.Unmarshal(rawBad, &repBad); err != nil || repBad.Status != mutation.StatusInvalid || repBad.OK {
+		t.Fatalf("tampered manifest report must be invalid: %s", rawBad)
+	}
+}

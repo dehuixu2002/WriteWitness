@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -243,10 +244,11 @@ func TestRealStdioHostAdapterDiscoveryAndProtocolCheck(t *testing.T) {
 	defer cancel()
 	bin := os.Getenv("WW_CLI_BIN")
 	if bin == "" {
-		bin = "../../bin/ww"
-	}
-	if _, err := os.Stat(bin); err != nil {
-		t.Skip("bin/ww not built yet")
+		bin = filepath.Join(t.TempDir(), "ww-host-test")
+		build := exec.Command("go", "build", "-trimpath", "-o", bin, "../../cmd/ww")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("failed to build temp ww binary (no silent skip allowed): %v\n%s", err, out)
+		}
 	}
 
 	cmd := exec.CommandContext(ctx, bin, "host-stdio")
