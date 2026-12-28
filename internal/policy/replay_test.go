@@ -1,0 +1,191 @@
+package policy
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func strPtr(s string) *string { return &s }
+func intPtr(i int) *int       { return &i }
+func i64Ptr(i int64) *int64   { return &i }
+
+func compileJSON(t *testing.T, s string) *Policy {
+	t.Helper()
+	p, err := Compile(strings.NewReader(s))
+	if err != nil {
+		t.Fatalf("compile failed: %v", err)
+	}
+	return p
+}
+
+func makeWriteFact(seq, at int64, id, task, slot, kind, vis string, bodyBytes int, epoch int64, deps ...string) Fact {
+	return Fact{
+		Seq: seq, AtUnix: at, ID: id, Task: task, Slot: slot, DependsOn: deps, Kind: kind,
+		Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"),
+		Visibility: strPtr(vis), BodyBytes: intPtr(bodyBytes), ToolRevision: strPtr("note.v1"),
+		PolicyEpoch: i64Ptr(epoch),
+	}
+}
+
+func TestPolicyReplayIdenticalBaselineAndDeterminism(t *testing.T) {
+	base, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	obsApprove := Review
+	obsAllow := Allow
+	doc := FactsDoc{
+		Schema: FactsSchema,
+		Source: "synthetic/typed-facts",
+		Facts: []Fact{
+			{Seq: 1, AtUnix: 100, ID: "f1", Task: "task-1", Slot: "s1", Kind: "propose",
+				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"), Visibility: strPtr("internal"),
+				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7), ObservedEffect: &obsApprove},
+			makeWriteFact(2, 110, "f2", "task-1", "s1", "approve", "internal", 8, 7, "f1"),
+			{Seq: 3, AtUnix: 120, ID: "f3", Task: "task-1", Slot: "s1", DependsOn: []string{"f2"}, Kind: "execute",
+				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"), Visibility: strPtr("internal"),
+				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7), ObservedEffect: &obsAllow},
+		},
+	}
+
+	r1 := Replay(doc, base, base)
+	r2 := Replay(doc, base, base)
+	j1, _ := json.Marshal(r1)
+	j2, _ := json.Marshal(r2)
+	if !bytes.Equal(j1, j2) {
+		t.Fatalf("replay must be deterministic across repeated runs")
+	}
+	if !r1.Valid || !r1.BaselineConsistent || r1.DivergenceCount != 0 || r1.BaselineWrites != 1 || r1.CandidateWrites != 1 || r1.ExternalCalls != 0 {
+		t.Fatalf("unexpected unchanged baseline replay: %+v", r1)
+	}
+}
+
+func TestPolicyReplayDivergenceConditionalSuffixAndIndependentBranch(t *testing.T) {
+	base, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Candidate tightens maxBodyBytes from 512 to 64 while keeping T-42/T-99 domain intact.
+	cand := compileJSON(t, `{
+		"schema":"ww.policy.v1","revision":7,"default":"deny",
+		"limits":{"maxWritesPerTask":1,"approvalSeconds":300,"maxBodyBytes":64},
+		"rules":[
+			{"id":"deny-public","action":"ticket.add_note","visibility":["public"],"effect":"deny"},
+			{"id":"review-internal","action":"ticket.add_note","roles":["assistant"],"targets":["T-42"],"visibility":["internal"],"effect":"require_approval"},
+			{"id":"read-status","action":"operation.read","roles":["assistant","reviewer"],"targets":["T-42"],"visibility":["internal"],"effect":"allow"}
+		]
+	}`)
+	doc := FactsDoc{
+		Schema: FactsSchema,
+		Source: "synthetic/typed-facts",
+		Facts: []Fact{
+			// Task A (100-byte body): diverges at propose, dependent approve/execute become conditional/stopped.
+			makeWriteFact(1, 100, "a-prop", "task-a", "s1", "propose", "internal", 100, 7),
+			makeWriteFact(2, 110, "a-appr", "task-a", "s1", "approve", "internal", 100, 7, "a-prop"),
+			makeWriteFact(3, 120, "a-exec", "task-a", "s1", "execute", "internal", 100, 7, "a-appr"),
+			// Task B (16-byte body, independent): unaffected, still writes once.
+			makeWriteFact(4, 130, "b-prop", "task-b", "s1", "propose", "internal", 16, 7),
+			makeWriteFact(5, 140, "b-appr", "task-b", "s1", "approve", "internal", 16, 7, "b-prop"),
+			makeWriteFact(6, 150, "b-exec", "task-b", "s1", "execute", "internal", 16, 7, "b-appr"),
+			// Public write deny precedence.
+			makeWriteFact(7, 160, "c-pub", "task-c", "s1", "propose", "public", 8, 7),
+		},
+	}
+
+	rep := Replay(doc, base, cand)
+	if !rep.Valid || rep.FirstDivergence == nil || rep.FirstDivergence.FactID != "a-prop" || rep.FirstDivergence.Seq != 1 {
+		t.Fatalf("expected first divergence at a-prop seq 1: %+v", rep.FirstDivergence)
+	}
+	if rep.BaselineWrites != 2 || rep.CandidateWrites != 1 {
+		t.Fatalf("expected baselineWrites=2 candidateWrites=1, got %d/%d", rep.BaselineWrites, rep.CandidateWrites)
+	}
+	if rep.Steps[1].CandidateStatus != "CONDITIONAL" && rep.Steps[1].CandidateStatus != "STOPPED" {
+		t.Fatalf("expected dependent a-appr conditional or stopped, got %s", rep.Steps[1].CandidateStatus)
+	}
+	if rep.Steps[2].CandidateStatus != "STOPPED" {
+		t.Fatalf("expected dependent a-exec stopped without grant, got %s (%s)", rep.Steps[2].CandidateStatus, rep.Steps[2].CandidateReason)
+	}
+	if rep.Steps[5].CandidateStatus != "SCORED" || rep.Steps[5].CandidateEffect != Allow {
+		t.Fatalf("independent task-b must remain unaffected: %+v", rep.Steps[5])
+	}
+	if rep.Steps[6].BaselineEffect != Deny || rep.Steps[6].CandidateEffect != Deny {
+		t.Fatalf("public write must stay denied: %+v", rep.Steps[6])
+	}
+}
+
+func TestPolicyReplayMissingInputExpiryDuplicateRevisionAndInvalid(t *testing.T) {
+	base, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Missing visibility => NOT_EVALUABLE (distinct from business UNKNOWN).
+	docMiss := FactsDoc{
+		Schema: FactsSchema,
+		Facts: []Fact{
+			{Seq: 1, AtUnix: 10, ID: "m1", Task: "t1", Slot: "s1", Kind: "propose",
+				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"),
+				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7)},
+		},
+	}
+	rm := Replay(docMiss, base, base)
+	if !rm.Valid || rm.NotEvaluableFacts != 1 || rm.Steps[0].BaselineStatus != "NOT_EVALUABLE" {
+		t.Fatalf("expected NOT_EVALUABLE for missing field: %+v", rm)
+	}
+
+	// Expired grant, changed tool revision, duplicate reservation, duplicate execute.
+	fDupExec := makeWriteFact(6, 500, "e2", "t-dup", "s1", "execute", "internal", 8, 7, "a1")
+	docEdge := FactsDoc{
+		Schema: FactsSchema,
+		Facts: []Fact{
+			makeWriteFact(1, 100, "p1", "t-dup", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(2, 101, "p2", "t-dup", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(3, 110, "a1", "t-dup", "s1", "approve", "internal", 8, 7, "p1"),
+			makeWriteFact(4, 120, "e1", "t-dup", "s1", "execute", "internal", 8, 7, "a1"),
+			fDupExec,
+			makeWriteFact(7, 200, "xp", "t-exp", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(8, 210, "xa", "t-exp", "s1", "approve", "internal", 8, 7, "xp"),
+			makeWriteFact(9, 600, "xe", "t-exp", "s1", "execute", "internal", 8, 7, "xa"),
+			makeWriteFact(10, 700, "rp", "t-rev", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(11, 710, "ra", "t-rev", "s1", "approve", "internal", 8, 7, "rp"),
+			{Seq: 12, AtUnix: 720, ID: "re", Task: "t-rev", Slot: "s1", Kind: "execute",
+				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"), Visibility: strPtr("internal"),
+				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v2"), PolicyEpoch: i64Ptr(7)},
+		},
+	}
+	re := Replay(docEdge, base, base)
+	if !re.Valid || re.BaselineWrites != 1 ||
+		re.Steps[1].BaselineReason != "slot_already_reserved" ||
+		re.Steps[4].BaselineReason != "duplicate_write_blocked" ||
+		re.Steps[7].BaselineReason != "grant_expired" ||
+		re.Steps[10].BaselineReason != "tool_revision_changed" {
+		t.Fatalf("edge replay mismatch: %+v", re.Steps)
+	}
+
+	// Out-of-order seq & duplicate ID => invalid.
+	docBad := FactsDoc{
+		Schema: FactsSchema,
+		Facts: []Fact{
+			makeWriteFact(2, 100, "x1", "t1", "s1", "propose", "internal", 8, 7),
+			makeWriteFact(1, 110, "x1", "t1", "s1", "propose", "internal", 8, 7),
+		},
+	}
+	if rb := Replay(docBad, base, base); rb.Valid || len(rb.InvalidReasons) < 2 {
+		t.Fatalf("expected invalid on out-of-order & duplicate id: %+v", rb)
+	}
+
+	// Historical contradiction => invalid.
+	obsAllow := Allow
+	docContra := FactsDoc{
+		Schema: FactsSchema,
+		Facts: []Fact{
+			{Seq: 1, AtUnix: 10, ID: "c1", Task: "t1", Slot: "s1", Kind: "propose",
+				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"), Visibility: strPtr("public"),
+				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7), ObservedEffect: &obsAllow},
+		},
+	}
+	if rc := Replay(docContra, base, base); rc.Valid || rc.BaselineConsistent {
+		t.Fatalf("expected invalid on baseline contradiction: %+v", rc)
+	}
+}

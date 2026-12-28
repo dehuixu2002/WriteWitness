@@ -165,10 +165,11 @@ See the [validation record](../../validation.md). The next planned items are WW-
   - P0 · 5 h · Requires WW-17
   - _Requirements: 9.1, 9.3, 10.3_
 
-- [ ] 20. WW-20 · Simulate a policy change offline
+- [x] 20. WW-20 · Simulate a policy change offline
   - Replay ordered typed facts, account for simulated reservations, identify divergence, label unavailable inputs and render a comparison.
   - Acceptance — No model or tool connection occurs. A changed decision makes later dependent actions explicitly conditional.
   - Test — Disable network, compare deterministic repeated runs, drop one input and verify the divergence boundary.
+  - Evidence — `internal/policy/replay.go`, `cmd/ww/policy_replay.go` (`ww policy-replay`, `make policy-replay-test`) replay `ww.policy-facts.v1` with independent cloned baseline/candidate state (`grants`/`reserved`/`consumed`/`rejected`), zero DB/network/MCP/model calls, explicit `NOT_EVALUABLE` for absent fields, contradiction rejection, `CONDITIONAL`/`STOPPED` dependent suffixes, and unaffected independent branches. `internal/policy -race` passed 7/7 (`1.172s`) and repeated CLI JSON runs matched byte-for-byte.
   - P1 · 5 h · Requires WW-05, WW-10, WW-19
   - _Requirements: 6.5, 9.4_
 
