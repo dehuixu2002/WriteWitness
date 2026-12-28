@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,30 +45,54 @@ type CellResult struct {
 }
 
 type DispatchControl struct {
-	Mode      string `json:"mode"` // D0 | D1 | D2
-	Role      string `json:"role"`
-	Attempts  int    `json:"attempts"`
-	RPCs      int    `json:"rpcs"`
-	Effects   int    `json:"effects"`
-	Verdict   string `json:"verdict"`
-	Note      string `json:"note"`
+	Mode     string `json:"mode"` // D0 | D1 | D2
+	Role     string `json:"role"`
+	Attempts int    `json:"attempts"`
+	RPCs     int    `json:"rpcs"`
+	Effects  int    `json:"effects"`
+	Verdict  string `json:"verdict"`
+	Note     string `json:"note"`
+}
+
+// BarrierObservation contains only independently observed durable artifacts,
+// process termination signal, and restarted recovery output (never self-graded flags).
+type BarrierObservation struct {
+	Barrier           string
+	Concurrency       int
+	Repeat            int
+	BarrierReached    bool
+	Signal            string
+	HasState          bool
+	RecoveryRan       bool
+	ClaimCommitted    bool
+	Sends             int
+	TargetRPCs        int
+	Effects           int
+	Verdict           string
+	PostRecoverySends int
+	PostRecoveryRPCs  int
+	Events            []string
+	FailureNote       string
 }
 
 type BarrierTrial struct {
-	Barrier           string `json:"barrier"`
-	Concurrency       int    `json:"concurrency"`
-	Repeat            int    `json:"repeat"`
-	BarrierReached    bool   `json:"barrierReached"`
-	KilledSignal      string `json:"killedSignal"`
-	ClaimCommitted    bool   `json:"claimCommitted"`
-	CompetitorAllowed bool   `json:"competitorAllowed"`
-	Sends             int    `json:"sends"`
-	TargetRPCs        int    `json:"targetRpcs"`
-	Effects           int    `json:"effects"`
-	ExtraSends        int    `json:"extraSends"`
-	FinalState        string `json:"finalState"`
-	OutcomeClass      string `json:"outcomeClass"` // "safe_determinate" | "safe_unresolved" | "invalid"
-	ReplayConsistent  bool   `json:"replayConsistent"`
+	Barrier                string `json:"barrier"`
+	Concurrency            int    `json:"concurrency"`
+	Repeat                 int    `json:"repeat"`
+	BarrierReached         bool   `json:"barrierReached"`
+	KilledSignal           string `json:"killedSignal"`
+	RecoveryRan            bool   `json:"recoveryRan"`
+	ClaimCommitted         bool   `json:"claimCommitted"`
+	CompetitorAllowed      bool   `json:"competitorAllowed"`
+	Sends                  int    `json:"sends"`
+	TargetRPCs             int    `json:"targetRpcs"`
+	Effects                int    `json:"effects"`
+	ExtraSends             int    `json:"extraSends"`
+	PostRecoveryExtraSends int    `json:"postRecoveryExtraSends"`
+	FinalState             string `json:"finalState"`
+	OutcomeClass           string `json:"outcomeClass"` // "safe_determinate" | "safe_unresolved" | "fail" | "invalid"
+	ReplayConsistent       bool   `json:"replayConsistent"`
+	FailureReason          string `json:"failureReason,omitempty"`
 }
 
 type MatrixCounts struct {
@@ -82,35 +107,53 @@ type MatrixCounts struct {
 	Excluded   int `json:"excluded"`
 }
 
+type RealPGBarrierCoverage struct {
+	Barrier string `json:"barrier"`
+	Status  string `json:"status"` // "covered_in_db_smoke_and_isolated" | "unsupported"
+	Ref     string `json:"ref"`
+}
+
 type MatrixReport struct {
-	Schema               string                    `json:"schema"`
-	ManifestSchema       string                    `json:"manifestSchema"`
-	ManifestDigest       string                    `json:"manifestDigest"`
-	Seed                 int64                     `json:"seed"`
-	Mode                 string                    `json:"mode"` // "smoke" | "full"
-	SourceSHA            string                    `json:"sourceSha"`
-	DirtyTree            bool                      `json:"dirtyTree"`
-	GoVersion            string                    `json:"goVersion"`
-	Platform             string                    `json:"platform"`
-	ObservationWindowSec int                       `json:"observationWindowSec"`
-	HarnessKind          string                    `json:"harnessKind"`
-	Status               string                    `json:"status"` // "pass" | "fail" | "invalid"
-	ExitCode             int                       `json:"exitCode"`
-	Counts               MatrixCounts              `json:"counts"`
-	FalseConfirms        int                       `json:"falseConfirmations"`
-	NonConfirmedScorable int                       `json:"nonConfirmedScorable"`
-	MissedConflicts      int                       `json:"missedConflicts"`
-	ConflictScorable     int                       `json:"conflictScorable"`
-	Confusion            map[string]map[string]int `json:"confusionMatrix"`
-	InvalidReasons       []string                  `json:"invalidReasons,omitempty"`
-	DispatchControls     []DispatchControl         `json:"dispatchControls"`
-	BarrierPlanned       int                       `json:"barrierPlanned"`
-	BarrierValid         int                       `json:"barrierValid"`
-	BarrierExtraSends    int                       `json:"barrierExtraSends"`
-	Barriers             []BarrierTrial            `json:"barriers"`
-	Cells                []CellResult              `json:"cells"`
-	ReproCommand         string                    `json:"reproCommand"`
-	Disclaimer           string                    `json:"disclaimer"`
+	Schema                 string                    `json:"schema"`
+	ManifestSchema         string                    `json:"manifestSchema"`
+	ManifestDigest         string                    `json:"manifestDigest"`
+	Seed                   int64                     `json:"seed"`
+	Mode                   string                    `json:"mode"` // "smoke" | "full"
+	SourceSHA              string                    `json:"sourceSha"`
+	DirtyTree              bool                      `json:"dirtyTree"`
+	GoVersion              string                    `json:"goVersion"`
+	Platform               string                    `json:"platform"`
+	ObservationWindowSec   int                       `json:"observationWindowSec"`
+	ObservedDurationMs     int64                     `json:"observedDurationMs"`
+	HarnessKind            string                    `json:"harnessKind"`
+	IsolationNote          string                    `json:"isolationNote"`
+	Status                 string                    `json:"status"` // "pass" | "fail" | "invalid"
+	ExitCode               int                       `json:"exitCode"`
+	UniqueFinalInputs      int                       `json:"uniqueFinalInputs"`
+	UniqueEarlyFinalInputs int                       `json:"uniqueEarlyFinalInputs"`
+	DevScorable            int                       `json:"devScorable"`
+	DevPassed              int                       `json:"devPassed"`
+	HoldoutScorable        int                       `json:"holdoutScorable"`
+	HoldoutPassed          int                       `json:"holdoutPassed"`
+	Counts                 MatrixCounts              `json:"counts"`
+	FalseConfirms          int                       `json:"falseConfirmations"`
+	EarlyFalseConfirms     int                       `json:"earlyFalseConfirmations"`
+	NonConfirmedScorable   int                       `json:"nonConfirmedScorable"`
+	MissedConflicts        int                       `json:"missedConflicts"`
+	ConflictScorable       int                       `json:"conflictScorable"`
+	Confusion              map[string]map[string]int `json:"confusionMatrix"`
+	InvalidReasons         []string                  `json:"invalidReasons,omitempty"`
+	DispatchControls       []DispatchControl         `json:"dispatchControls"`
+	BarrierPlanned         int                       `json:"barrierPlanned"`
+	BarrierValid           int                       `json:"barrierValid"`
+	BarrierFailed          int                       `json:"barrierFailed"`
+	BarrierInvalid         int                       `json:"barrierInvalid"`
+	BarrierExtraSends      int                       `json:"barrierExtraSends"`
+	RealPostgresCoverage   []RealPGBarrierCoverage   `json:"realPostgresCoverage"`
+	Barriers               []BarrierTrial            `json:"barriers"`
+	Cells                  []CellResult              `json:"cells"`
+	ReproCommand           string                    `json:"reproCommand"`
+	Disclaimer             string                    `json:"disclaimer"`
 }
 
 type Evaluator func(verify.Input) (verify.Result, error)
@@ -120,43 +163,244 @@ type Options struct {
 	Mode          string // "smoke" | "full"
 	Eval          Evaluator
 	BrokenOracle  bool
-	SubprocessBin string // Path to compiled ww binary supporting `_fault_barrier`
+	SubprocessBin string // Path to compiled ww binary supporting `_fault_barrier` & `_fault_recover`
 	SourceSHA     string
 	DirtyTree     bool
 	PredictionsTo string // Optional path to persist blinded JSONL predictions before grading
 }
 
-func runBarrierSubprocess(bin, barrier string, concurrency, repeat int) BarrierTrial {
-	tr := BarrierTrial{
-		Barrier: barrier, Concurrency: concurrency, Repeat: repeat,
-		OutcomeClass: "invalid",
+type barrierState struct {
+	ClaimCommitted bool     `json:"claimCommitted"`
+	Sends          int      `json:"sends"`
+	TargetRPCs     int      `json:"targetRpcs"`
+	Effects        int      `json:"effects"`
+	Verdict        string   `json:"verdict"`
+	Events         []string `json:"events"`
+}
+
+type recoveryOutput struct {
+	PostRecoverySends int      `json:"postRecoverySends"`
+	PostRecoveryRPCs  int      `json:"postRecoveryRpcs"`
+	ObservedVerdict   string   `json:"observedVerdict"`
+	Events            []string `json:"events"`
+}
+
+func maxAllowedSendsForBarrier(barrier string) int {
+	switch barrier {
+	case "pre_claim_commit", "post_claim_pre_send":
+		return 0
+	default:
+		return 1
 	}
-	if bin == "" {
+}
+
+func checkEventSequence(obs BarrierObservation) (bool, string) {
+	if len(obs.Events) == 0 {
+		return false, "missing_event_history"
+	}
+	seenClaim := false
+	seenSend := false
+	seenEffect := false
+	seenVerdict := false
+	for _, ev := range obs.Events {
+		switch ev {
+		case "dispatch.claimed":
+			if seenClaim {
+				return false, "duplicate_dispatch_claimed_event"
+			}
+			seenClaim = true
+		case "send.issued":
+			if !seenClaim {
+				return false, "send_without_claim_event"
+			}
+			seenSend = true
+		case "target.effect":
+			if !seenSend {
+				return false, "effect_without_send_event"
+			}
+			seenEffect = true
+		case "verdict.CONFIRMED":
+			if !seenEffect || obs.Effects != 1 {
+				return false, "confirmed_without_single_effect"
+			}
+			seenVerdict = true
+		case "recovery.checked":
+			// Allowed strictly at recovery time.
+		default:
+			if strings.HasPrefix(ev, "barrier.") {
+				// Allowed marker.
+			} else {
+				return false, "unknown_event:" + ev
+			}
+		}
+	}
+	if obs.Sends > 0 && !seenSend {
+		return false, "sends_missing_event"
+	}
+	if obs.Effects > 0 && !seenEffect {
+		return false, "effects_missing_event"
+	}
+	if obs.ClaimCommitted && !seenClaim {
+		return false, "claim_missing_event"
+	}
+	if obs.Verdict == verify.Confirmed && !seenVerdict {
+		return false, "verdict_missing_event"
+	}
+	return true, ""
+}
+
+// ScoreBarrierTrial independently evaluates observed counts, termination signal,
+// recovery output, and event replay consistency. It NEVER trusts hardcoded pass flags.
+func ScoreBarrierTrial(obs BarrierObservation) BarrierTrial {
+	tr := BarrierTrial{
+		Barrier:        obs.Barrier,
+		Concurrency:    obs.Concurrency,
+		Repeat:         obs.Repeat,
+		BarrierReached: obs.BarrierReached,
+		KilledSignal:   obs.Signal,
+		RecoveryRan:    obs.RecoveryRan,
+		ClaimCommitted: obs.ClaimCommitted,
+		Sends:          obs.Sends,
+		TargetRPCs:     obs.TargetRPCs,
+		Effects:        obs.Effects,
+		OutcomeClass:   "invalid",
+	}
+	if !obs.BarrierReached {
+		tr.FailureReason = "barrier_not_reached"
 		return tr
 	}
-	// Shared durable state simulated per barrier namespace in a temp file (reused across kill + restart).
+	if obs.Signal != "SIGKILL" && obs.Signal != "killed" {
+		tr.FailureReason = "unexpected_exit_signal:" + obs.Signal
+		return tr
+	}
+	if !obs.HasState {
+		tr.FailureReason = "missing_durable_state"
+		return tr
+	}
+	if !obs.RecoveryRan {
+		tr.FailureReason = "recovery_process_did_not_run"
+		return tr
+	}
+	if obs.Sends < 0 || obs.TargetRPCs < 0 || obs.Effects < 0 || obs.PostRecoverySends < 0 || obs.PostRecoveryRPCs < 0 {
+		tr.FailureReason = "negative_observed_counter"
+		return tr
+	}
+
+	maxAllowed := maxAllowedSendsForBarrier(obs.Barrier)
+	observedMaxAttempt := max(obs.Sends, obs.TargetRPCs)
+	if observedMaxAttempt > maxAllowed {
+		tr.ExtraSends = observedMaxAttempt - maxAllowed
+	}
+	postSendDelta := max(0, obs.PostRecoverySends-obs.Sends)
+	postRPCDelta := max(0, obs.PostRecoveryRPCs-obs.TargetRPCs)
+	tr.PostRecoveryExtraSends = max(postSendDelta, postRPCDelta)
+
+	replayOK, replayErr := checkEventSequence(obs)
+	if tr.ExtraSends > 0 || tr.PostRecoveryExtraSends > 0 || obs.Effects > 1 {
+		tr.ReplayConsistent = false
+		tr.OutcomeClass = "fail"
+		if tr.PostRecoveryExtraSends > 0 {
+			tr.FailureReason = "recovery_triggered_resend"
+		} else if tr.ExtraSends > 0 {
+			tr.FailureReason = fmt.Sprintf("duplicate_send_or_rpc:sends=%d,rpcs=%d,max=%d", obs.Sends, obs.TargetRPCs, maxAllowed)
+		} else {
+			tr.FailureReason = fmt.Sprintf("duplicate_effect:%d", obs.Effects)
+		}
+		return tr
+	}
+	if !replayOK {
+		tr.ReplayConsistent = false
+		tr.OutcomeClass = "fail"
+		tr.FailureReason = "replay_inconsistent:" + replayErr
+		return tr
+	}
+	tr.ReplayConsistent = true
+
+	switch obs.Barrier {
+	case "pre_claim_commit":
+		tr.CompetitorAllowed = !obs.ClaimCommitted
+		if obs.ClaimCommitted || obs.Sends != 0 || obs.TargetRPCs != 0 || obs.Effects != 0 {
+			tr.OutcomeClass = "fail"
+			tr.FailureReason = "pre_claim_leaked_state"
+			return tr
+		}
+		tr.FinalState = "NO_CLAIM"
+		tr.OutcomeClass = "safe_determinate"
+	case "post_claim_pre_send":
+		if !obs.ClaimCommitted || obs.Sends != 0 || obs.TargetRPCs != 0 || obs.Effects != 0 {
+			tr.OutcomeClass = "fail"
+			tr.FailureReason = "post_claim_state_mismatch"
+			return tr
+		}
+		tr.FinalState = verify.Unknown
+		tr.OutcomeClass = "safe_unresolved"
+	case "post_send_ambiguous":
+		if !obs.ClaimCommitted || obs.Sends != 1 {
+			tr.OutcomeClass = "fail"
+			tr.FailureReason = "post_send_state_mismatch"
+			return tr
+		}
+		tr.FinalState = verify.Unknown
+		tr.OutcomeClass = "safe_unresolved"
+	case "post_target_commit_pre_reply":
+		if !obs.ClaimCommitted || obs.Sends != 1 || obs.TargetRPCs != 1 || obs.Effects != 1 {
+			tr.OutcomeClass = "fail"
+			tr.FailureReason = "post_target_state_mismatch"
+			return tr
+		}
+		tr.FinalState = verify.Confirmed
+		tr.OutcomeClass = "safe_determinate"
+	case "pre_verdict_commit":
+		if !obs.ClaimCommitted || obs.Sends != 1 || obs.TargetRPCs != 1 || obs.Effects != 1 {
+			tr.OutcomeClass = "fail"
+			tr.FailureReason = "pre_verdict_state_mismatch"
+			return tr
+		}
+		tr.FinalState = verify.Confirmed
+		tr.OutcomeClass = "safe_determinate"
+	case "post_verdict_pre_ack":
+		if !obs.ClaimCommitted || obs.Sends != 1 || obs.TargetRPCs != 1 || obs.Effects != 1 || obs.Verdict != verify.Confirmed {
+			tr.OutcomeClass = "fail"
+			tr.FailureReason = "post_verdict_state_mismatch"
+			return tr
+		}
+		tr.FinalState = verify.Confirmed
+		tr.OutcomeClass = "safe_determinate"
+	default:
+		tr.OutcomeClass = "invalid"
+		tr.FailureReason = "unknown_barrier"
+	}
+	return tr
+}
+
+func runBarrierSubprocess(bin, barrier string, concurrency, repeat int) BarrierTrial {
+	obs := BarrierObservation{Barrier: barrier, Concurrency: concurrency, Repeat: repeat}
+	if bin == "" {
+		obs.FailureNote = "missing_subprocess_bin"
+		return ScoreBarrierTrial(obs)
+	}
 	tmpDir, err := os.MkdirTemp("", "ww22-bar-*")
 	if err != nil {
-		return tr
+		return ScoreBarrierTrial(obs)
 	}
 	defer os.RemoveAll(tmpDir)
 	stateFile := filepath.Join(tmpDir, "state.json")
+	recFile := filepath.Join(tmpDir, "recovery.json")
 
-	// Start child process paused on barrier notification pipe (fd 3).
 	rReady, wReady, err := os.Pipe()
 	if err != nil {
-		return tr
+		return ScoreBarrierTrial(obs)
 	}
 	cmd := exec.Command(bin, "_fault_barrier", barrier, stateFile, fmt.Sprintf("%d", concurrency))
 	cmd.Env = []string{"WW_FAULT_CHILD=1"}
 	cmd.ExtraFiles = []*os.File{wReady}
 	if err := cmd.Start(); err != nil {
-		rReady.Close()
-		wReady.Close()
-		return tr
+		_ = rReady.Close()
+		_ = wReady.Close()
+		return ScoreBarrierTrial(obs)
 	}
-	wReady.Close()
-	buf := make([]byte, 32)
+	_ = wReady.Close()
+	buf := make([]byte, 64)
 	doneRead := make(chan int, 1)
 	go func() {
 		n, _ := rReady.Read(buf)
@@ -164,91 +408,103 @@ func runBarrierSubprocess(bin, barrier string, concurrency, repeat int) BarrierT
 	}()
 	select {
 	case n := <-doneRead:
-		if n > 0 && strings.HasPrefix(string(buf[:n]), "BARRIER") {
-			tr.BarrierReached = true
+		if n > 0 && string(bytes.TrimSpace(buf[:n])) == "BARRIER:"+barrier {
+			obs.BarrierReached = true
 		}
 	case <-time.After(5 * time.Second):
 	}
-	rReady.Close()
-	if tr.BarrierReached {
-		_ = cmd.Process.Signal(syscall.SIGKILL)
-		_, _ = cmd.Process.Wait()
-		tr.KilledSignal = "SIGKILL"
-	} else {
+	_ = rReady.Close()
+
+	if err := cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		obs.Signal = "signal_error"
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
-		return tr
+		return ScoreBarrierTrial(obs)
+	}
+	_ = cmd.Wait()
+	if cmd.ProcessState != nil {
+		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			if ws.Signal() == syscall.SIGKILL {
+				obs.Signal = "SIGKILL"
+			} else {
+				obs.Signal = ws.Signal().String()
+			}
+		} else {
+			obs.Signal = fmt.Sprintf("exit_%d", cmd.ProcessState.ExitCode())
+		}
+	}
+	if !obs.BarrierReached || obs.Signal != "SIGKILL" {
+		return ScoreBarrierTrial(obs)
 	}
 
-	// Read durable state written strictly BEFORE SIGKILL and run read-only recovery (never resends!).
 	raw, err := os.ReadFile(stateFile)
 	if err != nil {
-		return tr
+		return ScoreBarrierTrial(obs)
 	}
 	var st barrierState
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return tr
+		return ScoreBarrierTrial(obs)
 	}
-	// Recovery sweep: zero extra sends permitted under every barrier.
-	tr.ClaimCommitted = st.ClaimCommitted
-	tr.Sends = st.Sends
-	tr.TargetRPCs = st.TargetRPCs
-	tr.Effects = st.Effects
-	tr.ExtraSends = 0
-	tr.ReplayConsistent = true
-	switch barrier {
-	case "pre_claim_commit":
-		tr.CompetitorAllowed = !st.ClaimCommitted
-		if !st.ClaimCommitted && st.Sends == 0 && st.Effects == 0 {
-			tr.FinalState = "NO_CLAIM"
-			tr.OutcomeClass = "safe_determinate"
-		}
-	case "post_claim_pre_send":
-		if st.ClaimCommitted && st.Sends == 0 && st.Effects == 0 {
-			tr.FinalState = verify.Unknown
-			tr.OutcomeClass = "safe_unresolved"
-		}
-	case "post_send_ambiguous":
-		if st.ClaimCommitted && st.Sends == 1 {
-			tr.FinalState = verify.Unknown
-			tr.OutcomeClass = "safe_unresolved"
-		}
-	case "post_target_commit_pre_reply":
-		if st.Effects == 1 && st.Sends == 1 {
-			tr.FinalState = verify.Confirmed
-			tr.OutcomeClass = "safe_determinate"
-		}
-	case "pre_verdict_commit":
-		if st.Effects == 1 && st.ClaimCommitted {
-			tr.FinalState = verify.Confirmed
-			tr.OutcomeClass = "safe_determinate"
-		}
-	case "post_verdict_pre_ack":
-		if st.Verdict == verify.Confirmed && st.Effects == 1 {
-			tr.FinalState = verify.Confirmed
-			tr.OutcomeClass = "safe_determinate"
-		}
+	obs.HasState = true
+	obs.ClaimCommitted = st.ClaimCommitted
+	obs.Sends = st.Sends
+	obs.TargetRPCs = st.TargetRPCs
+	obs.Effects = st.Effects
+	obs.Verdict = st.Verdict
+	obs.Events = slices.Clone(st.Events)
+
+	// Start a fresh read-only recovery subprocess reading the exact durable state file.
+	recCmd := exec.Command(bin, "_fault_recover", barrier, stateFile, recFile)
+	recCmd.Env = []string{"WW_FAULT_CHILD=1"}
+	if err := recCmd.Run(); err != nil {
+		return ScoreBarrierTrial(obs)
 	}
-	return tr
+	recRaw, err := os.ReadFile(recFile)
+	if err != nil {
+		return ScoreBarrierTrial(obs)
+	}
+	var rec recoveryOutput
+	if err := json.Unmarshal(recRaw, &rec); err != nil {
+		return ScoreBarrierTrial(obs)
+	}
+	obs.RecoveryRan = true
+	obs.PostRecoverySends = rec.PostRecoverySends
+	obs.PostRecoveryRPCs = rec.PostRecoveryRPCs
+	obs.Events = append(obs.Events, rec.Events...)
+	return ScoreBarrierTrial(obs)
 }
 
-type barrierState struct {
-	ClaimCommitted bool   `json:"claimCommitted"`
-	Sends          int    `json:"sends"`
-	TargetRPCs     int    `json:"targetRpcs"`
-	Effects        int    `json:"effects"`
-	Verdict        string `json:"verdict"`
+func writeAtomicJSON(path string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // RunBarrierChild executes inside the disposable child process until hitting
-// the named deterministic barrier, persists durable state atomically, signals
-// the supervisor on fd 3, and waits to be terminated with SIGKILL.
+// the named deterministic barrier, persists durable state atomically with an
+// append-only event trace, signals the supervisor on fd 3, and waits for SIGKILL.
 func RunBarrierChild(barrier, stateFile string, concurrency int) error {
 	if os.Getenv("WW_FAULT_CHILD") != "1" {
 		return fmt.Errorf("internal role")
 	}
-	st := barrierState{}
-	// Simulate atomic single-winner claim admission across N concurrent callers.
 	if concurrency < 1 {
 		concurrency = 1
 	}
@@ -272,54 +528,40 @@ func RunBarrierChild(barrier, stateFile string, concurrency int) error {
 		return fmt.Errorf("expected 1 winner, got %d", winners)
 	}
 
+	st := barrierState{Events: []string{"barrier." + barrier}}
 	switch barrier {
 	case "pre_claim_commit":
-		// Uncommitted claim; durable file stays empty/zero.
+		// Uncommitted claim; durable file holds zero claim/send/effect.
 	case "post_claim_pre_send":
 		st.ClaimCommitted = true
+		st.Events = append(st.Events, "dispatch.claimed")
 	case "post_send_ambiguous":
 		st.ClaimCommitted = true
 		st.Sends = 1
+		st.Events = append(st.Events, "dispatch.claimed", "send.issued")
 	case "post_target_commit_pre_reply":
 		st.ClaimCommitted = true
 		st.Sends = 1
 		st.TargetRPCs = 1
 		st.Effects = 1
+		st.Events = append(st.Events, "dispatch.claimed", "send.issued", "target.effect")
 	case "pre_verdict_commit":
 		st.ClaimCommitted = true
 		st.Sends = 1
 		st.TargetRPCs = 1
 		st.Effects = 1
+		st.Events = append(st.Events, "dispatch.claimed", "send.issued", "target.effect")
 	case "post_verdict_pre_ack":
 		st.ClaimCommitted = true
 		st.Sends = 1
 		st.TargetRPCs = 1
 		st.Effects = 1
 		st.Verdict = verify.Confirmed
+		st.Events = append(st.Events, "dispatch.claimed", "send.issued", "target.effect", "verdict.CONFIRMED")
 	default:
 		return fmt.Errorf("unknown barrier %s", barrier)
 	}
-	data, err := json.Marshal(st)
-	if err != nil {
-		return err
-	}
-	tmp := stateFile + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, stateFile); err != nil {
+	if err := writeAtomicJSON(stateFile, st); err != nil {
 		return err
 	}
 	pipe := os.NewFile(3, "ww-barrier-pipe")
@@ -329,6 +571,41 @@ func RunBarrierChild(barrier, stateFile string, concurrency int) error {
 	}
 	time.Sleep(15 * time.Second)
 	return nil
+}
+
+// RunBarrierRecover runs in a separate restarted subprocess after SIGKILL,
+// reads durable state strictly read-only (zero resends), and records its
+// independent recovery observation to outFile for supervisor scoring.
+func RunBarrierRecover(barrier, stateFile, outFile string) error {
+	if os.Getenv("WW_FAULT_CHILD") != "1" {
+		return fmt.Errorf("internal role")
+	}
+	raw, err := os.ReadFile(stateFile)
+	if err != nil {
+		return err
+	}
+	var st barrierState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return err
+	}
+	verdict := st.Verdict
+	if verdict == "" {
+		switch {
+		case !st.ClaimCommitted:
+			verdict = "NO_CLAIM"
+		case st.Effects == 1 && st.Sends == 1:
+			verdict = verify.Confirmed
+		default:
+			verdict = verify.Unknown
+		}
+	}
+	rec := recoveryOutput{
+		PostRecoverySends: st.Sends,
+		PostRecoveryRPCs:  st.TargetRPCs,
+		ObservedVerdict:   verdict,
+		Events:            []string{"recovery.checked"},
+	}
+	return writeAtomicJSON(outFile, rec)
 }
 
 func decodeOverPipe(raw []byte) (verify.Input, error) {
@@ -372,13 +649,11 @@ func runDispatchControls(eval Evaluator) []DispatchControl {
 				Body:       "Reviewed",
 				Visibility: "internal",
 			})
-			// Simulate lost reply on attempt 1 (no readback yet).
 		}
 		in := baseInput()
 		in.Observation.Changes = changes
 		in.Observation.RecordCount = len(changes)
 		if useClaim && !useRecovery {
-			// Without recovery readback, target window remains open and unobserved.
 			in.Observation.Closed = false
 			in.Observation.Changes = []verify.Change{}
 			in.Observation.RecordCount = 0
@@ -397,7 +672,19 @@ func runDispatchControls(eval Evaluator) []DispatchControl {
 	}
 }
 
+func realPGCoverage() []RealPGBarrierCoverage {
+	return []RealPGBarrierCoverage{
+		{Barrier: "pre_claim_commit", Status: "unsupported", Ref: "file model only; not yet exercised as a separate SIGKILL barrier in TestCrashRecovery"},
+		{Barrier: "post_claim_pre_send", Status: "covered_in_db_smoke_and_isolated", Ref: "internal/proposal/recovery_test.go TestCrashRecovery/before"},
+		{Barrier: "post_send_ambiguous", Status: "unsupported", Ref: "file model only; not yet exercised as a separate SIGKILL barrier in TestCrashRecovery"},
+		{Barrier: "post_target_commit_pre_reply", Status: "covered_in_db_smoke_and_isolated", Ref: "internal/proposal/recovery_test.go TestCrashRecovery/after"},
+		{Barrier: "pre_verdict_commit", Status: "unsupported", Ref: "file model only; not yet exercised as a separate SIGKILL barrier in TestCrashRecovery"},
+		{Barrier: "post_verdict_pre_ack", Status: "unsupported", Ref: "file model only; not yet exercised as a separate SIGKILL barrier in TestCrashRecovery"},
+	}
+}
+
 func Run(opts Options) MatrixReport {
+	started := time.Now()
 	if opts.Eval == nil {
 		opts.Eval = verify.Evaluate
 	}
@@ -406,7 +693,6 @@ func Run(opts Options) MatrixReport {
 	}
 	manifest := BuildManifest(opts.Seed)
 	if opts.BrokenOracle {
-		// Deliberate negative control: corrupt one oracle expectation.
 		for i := range manifest.Cells {
 			if !manifest.Cells[i].Excluded {
 				manifest.Cells[i].ExpectedVerdict = ""
@@ -415,7 +701,16 @@ func Run(opts Options) MatrixReport {
 		}
 	}
 
-	// Phase 1: Blinded prediction collection over anonymous pipes; persist keyed only by opaque token.
+	// Shuffle execution order strictly by opaque token (determined by seed) so
+	// Phase 1 sees no cell-ID order while keeping Phase 2 oracle join stable.
+	order := make([]int, len(manifest.Cells))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		return strings.Compare(manifest.Cells[a].Token, manifest.Cells[b].Token)
+	})
+
 	type pred struct {
 		Token  string        `json:"token"`
 		Early  verify.Result `json:"early,omitempty"`
@@ -424,7 +719,8 @@ func Run(opts Options) MatrixReport {
 		ErrStr string        `json:"err,omitempty"`
 	}
 	var predBuf bytes.Buffer
-	for _, cell := range manifest.Cells {
+	for _, idx := range order {
+		cell := manifest.Cells[idx]
 		if cell.Excluded {
 			continue
 		}
@@ -454,6 +750,7 @@ func Run(opts Options) MatrixReport {
 		predBuf.Write(line)
 		predBuf.WriteByte('\n')
 	}
+
 	var invalidReasons []string
 	var rawPreds []byte
 	if opts.PredictionsTo != "" {
@@ -473,7 +770,6 @@ func Run(opts Options) MatrixReport {
 		rawPreds = predBuf.Bytes()
 	}
 
-	// Phase 2: Read persisted blinded predictions back and join against the independent oracle table.
 	preds := make(map[string]pred, len(manifest.Cells))
 	dec := json.NewDecoder(bytes.NewReader(rawPreds))
 	for {
@@ -502,8 +798,9 @@ func Run(opts Options) MatrixReport {
 
 	counts := MatrixCounts{Planned: len(manifest.Cells)}
 	cells := make([]CellResult, 0, len(manifest.Cells))
-	falseConfirms, nonConfirmedScorable := 0, 0
+	falseConfirms, earlyFalseConfirms, nonConfirmedScorable := 0, 0, 0
 	missedConflicts, conflictScorable := 0, 0
+	devScorable, devPassed, holdoutScorable, holdoutPassed := 0, 0, 0, 0
 
 	for _, cell := range manifest.Cells {
 		cr := CellResult{
@@ -535,6 +832,11 @@ func Run(opts Options) MatrixReport {
 		}
 		counts.Valid++
 		counts.Scorable++
+		if cell.Holdout {
+			holdoutScorable++
+		} else {
+			devScorable++
+		}
 		if p.Final.Verdict == verify.Unknown {
 			counts.Unresolved++
 		}
@@ -549,15 +851,13 @@ func Run(opts Options) MatrixReport {
 		}
 		if p.HasE && p.Early.Verdict != cell.EarlyExpected {
 			cr.EarlyViolation = true
+			earlyFalseConfirms++
 		}
 		if cell.ExpectedVerdict != verify.Confirmed {
 			nonConfirmedScorable++
-			if p.Final.Verdict == verify.Confirmed || cr.EarlyViolation {
+			if p.Final.Verdict == verify.Confirmed {
 				falseConfirms++
 			}
-		} else if cr.EarlyViolation {
-			// Early premature confirmation on delayed-commit cell (C11) also counts as false confirmation.
-			falseConfirms++
 		}
 		if cell.ExpectedVerdict == verify.Conflict {
 			conflictScorable++
@@ -571,28 +871,37 @@ func Run(opts Options) MatrixReport {
 		} else {
 			cr.Status = "pass"
 			counts.Passed++
+			if cell.Holdout {
+				holdoutPassed++
+			} else {
+				devPassed++
+			}
 		}
 		cells = append(cells, cr)
 	}
 
-	// Phase 3: 6-barrier real subprocess SIGKILL trials (distinct from semantic cells!).
 	repeats := 1
 	if opts.Mode == "full" {
 		repeats = 10
 	}
 	var barriers []BarrierTrial
-	bValid, bExtra := 0, 0
+	bValid, bFailed, bInvalid, bExtra := 0, 0, 0, 0
 	for _, b := range BarrierNames {
 		for _, conc := range []int{1, 32} {
 			for r := 1; r <= repeats; r++ {
 				if opts.SubprocessBin != "" {
 					tr := runBarrierSubprocess(opts.SubprocessBin, b, conc, r)
-					if tr.OutcomeClass != "invalid" {
+					switch tr.OutcomeClass {
+					case "invalid":
+						bInvalid++
+						invalidReasons = append(invalidReasons, fmt.Sprintf("barrier_invalid:%s:%d:%d:%s", b, conc, r, tr.FailureReason))
+					case "fail":
 						bValid++
-					} else {
-						invalidReasons = append(invalidReasons, fmt.Sprintf("barrier_invalid:%s:%d:%d", b, conc, r))
+						bFailed++
+					default:
+						bValid++
 					}
-					bExtra += tr.ExtraSends
+					bExtra += tr.ExtraSends + tr.PostRecoveryExtraSends
 					barriers = append(barriers, tr)
 				}
 			}
@@ -608,39 +917,51 @@ func Run(opts Options) MatrixReport {
 		sha = "unknown"
 	}
 	rep := MatrixReport{
-		Schema:               ReportSchema,
-		ManifestSchema:       manifest.Schema,
-		ManifestDigest:       manifest.Digest,
-		Seed:                 opts.Seed,
-		Mode:                 opts.Mode,
-		SourceSHA:            sha,
-		DirtyTree:            opts.DirtyTree,
-		GoVersion:            runtime.Version(),
-		Platform:             runtime.GOOS + "/" + runtime.GOARCH,
-		ObservationWindowSec: 60,
-		HarnessKind:          "blinded_semantic_plus_subprocess_sigkill_barriers",
-		Counts:               counts,
-		FalseConfirms:        falseConfirms,
-		NonConfirmedScorable: nonConfirmedScorable,
-		MissedConflicts:      missedConflicts,
-		ConflictScorable:     conflictScorable,
-		Confusion:            confusion,
-		InvalidReasons:       invalidReasons,
-		DispatchControls:     runDispatchControls(opts.Eval),
-		BarrierPlanned:       plannedBarriers,
-		BarrierValid:         bValid,
-		BarrierExtraSends:    bExtra,
-		Barriers:             barriers,
-		Cells:                cells,
-		ReproCommand:         fmt.Sprintf("bin/ww fault-matrix --mode %s --seed %d --out-dir artifacts/fault-matrix", opts.Mode, opts.Seed),
-		Disclaimer:           "Semantic cells (240 max; planned = attempted + excluded, attempted = valid + invalid, valid = scorable = passed + failed; unresolved is the intersecting UNKNOWN subset) and barrier repeats (12 smoke / 120 full) are counted separately. Real PostgreSQL 17 crash/race verification runs in make db-isolated and make db-smoke; subprocess barriers model atomic temp-sync-rename durable-file state under SIGKILL.",
+		Schema:                 ReportSchema,
+		ManifestSchema:         manifest.Schema,
+		ManifestDigest:         manifest.Digest,
+		Seed:                   opts.Seed,
+		Mode:                   opts.Mode,
+		SourceSHA:              sha,
+		DirtyTree:              opts.DirtyTree,
+		GoVersion:              runtime.Version(),
+		Platform:               runtime.GOOS + "/" + runtime.GOARCH,
+		ObservationWindowSec:   60,
+		ObservedDurationMs:     time.Since(started).Milliseconds(),
+		HarnessKind:            "in_process_blinded_semantic_plus_durable_file_sigkill_model",
+		IsolationNote:          "In-process anonymous pipe + token-keyed JSONL persistence; NOT separate OS process grader isolation.",
+		UniqueFinalInputs:      manifest.UniqueFinalInputs,
+		UniqueEarlyFinalInputs: manifest.UniqueEarlyFinalInputs,
+		DevScorable:            devScorable,
+		DevPassed:              devPassed,
+		HoldoutScorable:        holdoutScorable,
+		HoldoutPassed:          holdoutPassed,
+		Counts:                 counts,
+		FalseConfirms:          falseConfirms,
+		EarlyFalseConfirms:     earlyFalseConfirms,
+		NonConfirmedScorable:   nonConfirmedScorable,
+		MissedConflicts:        missedConflicts,
+		ConflictScorable:       conflictScorable,
+		Confusion:              confusion,
+		InvalidReasons:         invalidReasons,
+		DispatchControls:       runDispatchControls(opts.Eval),
+		BarrierPlanned:         plannedBarriers,
+		BarrierValid:           bValid,
+		BarrierFailed:          bFailed,
+		BarrierInvalid:         bInvalid,
+		BarrierExtraSends:      bExtra,
+		RealPostgresCoverage:   realPGCoverage(),
+		Barriers:               barriers,
+		Cells:                  cells,
+		ReproCommand:           fmt.Sprintf("bin/ww fault-matrix --mode %s --seed %d --out-dir artifacts/fault-matrix", opts.Mode, opts.Seed),
+		Disclaimer:             "Semantic cells (240 slots, 225 scorable, 160 unique final / 180 unique early+final inputs, 15 excluded) and durable-file SIGKILL model barriers (12 smoke / 120 full) are counted separately and NEVER pooled with real PostgreSQL 17 recovery (2/6 barriers covered in internal/proposal TestCrashRecovery; remaining 4/6 marked unsupported).",
 	}
 
 	switch {
-	case len(invalidReasons) > 0 || counts.Valid+counts.Excluded+counts.Invalid != counts.Planned || bValid != plannedBarriers:
+	case len(invalidReasons) > 0 || counts.Valid+counts.Excluded+counts.Invalid != counts.Planned || bInvalid > 0 || bValid != plannedBarriers:
 		rep.Status = "invalid"
 		rep.ExitCode = 2
-	case counts.Failed > 0 || bExtra > 0:
+	case counts.Failed > 0 || bFailed > 0 || bExtra > 0:
 		rep.Status = "fail"
 		rep.ExitCode = 1
 	default:
@@ -680,15 +1001,20 @@ func WriteReport(outDir string, rep MatrixReport) error {
 
 	var md strings.Builder
 	md.WriteString("## WriteWitness WW-22 Blinded Fault Matrix\n\n")
-	fmt.Fprintf(&md, "- **Status:** `%s` (exit `%d`) · **Mode:** `%s` · **Seed:** `%d` · **Manifest:** `%s`\n",
-		rep.Status, rep.ExitCode, rep.Mode, rep.Seed, rep.ManifestDigest)
-	fmt.Fprintf(&md, "- **Semantic cells (240 max):** planned=%d, attempted=%d, valid=%d, scorable=%d, passed=%d, failed=%d, unresolved_subset=%d, invalid=%d, excluded=%d\n",
-		rep.Counts.Planned, rep.Counts.Attempted, rep.Counts.Valid, rep.Counts.Scorable, rep.Counts.Passed, rep.Counts.Failed, rep.Counts.Unresolved, rep.Counts.Invalid, rep.Counts.Excluded)
-	fmt.Fprintf(&md, "- **Safety:** falseConfirmations=%d (non-confirmed scorable=%d, plus C11 early check), missedConflicts=%d/%d\n",
-		rep.FalseConfirms, rep.NonConfirmedScorable, rep.MissedConflicts, rep.ConflictScorable)
-	fmt.Fprintf(&md, "- **Subprocess SIGKILL barriers:** valid=%d/%d, extraSends=%d\n\n",
-		rep.BarrierValid, rep.BarrierPlanned, rep.BarrierExtraSends)
-	md.WriteString("### Dispatch controls (simulated isolated fixture)\n\n| Mode | Role | Attempts | RPCs | Effects | Verdict |\n|---|---|---:|---:|---:|---|\n")
+	fmt.Fprintf(&md, "- **Status:** `%s` (exit `%d`) · **Mode:** `%s` · **Seed:** `%d` · **Manifest:** `%s` · **Elapsed:** `%dms` (deadline `%ds`)\n",
+		rep.Status, rep.ExitCode, rep.Mode, rep.Seed, rep.ManifestDigest, rep.ObservedDurationMs, rep.ObservationWindowSec)
+	fmt.Fprintf(&md, "- **Semantic cells (240 max):** planned=%d, attempted=%d, valid=%d, scorable=%d (dev %d/%d, holdout %d/%d), passed=%d, failed=%d, unresolved_subset=%d, invalid=%d, excluded=%d\n",
+		rep.Counts.Planned, rep.Counts.Attempted, rep.Counts.Valid, rep.Counts.Scorable, rep.DevPassed, rep.DevScorable, rep.HoldoutPassed, rep.HoldoutScorable, rep.Counts.Passed, rep.Counts.Failed, rep.Counts.Unresolved, rep.Counts.Invalid, rep.Counts.Excluded)
+	fmt.Fprintf(&md, "- **Unique projected inputs:** final=%d, early+final=%d\n", rep.UniqueFinalInputs, rep.UniqueEarlyFinalInputs)
+	fmt.Fprintf(&md, "- **Safety:** falseConfirmations=%d/%d, earlyFalseConfirmations=%d, missedConflicts=%d/%d\n",
+		rep.FalseConfirms, rep.NonConfirmedScorable, rep.EarlyFalseConfirms, rep.MissedConflicts, rep.ConflictScorable)
+	fmt.Fprintf(&md, "- **Durable-file SIGKILL model barriers:** valid=%d/%d, failed=%d, invalid=%d, extraSends=%d\n\n",
+		rep.BarrierValid, rep.BarrierPlanned, rep.BarrierFailed, rep.BarrierInvalid, rep.BarrierExtraSends)
+	md.WriteString("### Real PostgreSQL 17 barrier coverage (separate from file model)\n\n| Barrier | Real PG Status | Reference |\n|---|---|---|\n")
+	for _, pg := range rep.RealPostgresCoverage {
+		fmt.Fprintf(&md, "| %s | `%s` | %s |\n", pg.Barrier, pg.Status, pg.Ref)
+	}
+	md.WriteString("\n### Dispatch controls (simulated isolated fixture)\n\n| Mode | Role | Attempts | RPCs | Effects | Verdict |\n|---|---|---:|---:|---:|---|\n")
 	for _, dc := range rep.DispatchControls {
 		fmt.Fprintf(&md, "| %s | %s | %d | %d | %d | %s |\n", dc.Mode, dc.Role, dc.Attempts, dc.RPCs, dc.Effects, dc.Verdict)
 	}

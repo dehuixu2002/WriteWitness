@@ -34,6 +34,9 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		fmt.Sscanf(args[3], "%d", &conc)
 		return faultmatrix.RunBarrierChild(args[1], args[2], conc)
 	}
+	if len(args) == 4 && args[0] == "_fault_recover" {
+		return faultmatrix.RunBarrierRecover(args[1], args[2], args[3])
+	}
 	if len(args) >= 1 && args[0] == "pilot" {
 		return runPilot(args[1:], out)
 	}

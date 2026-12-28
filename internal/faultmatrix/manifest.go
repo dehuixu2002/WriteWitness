@@ -37,11 +37,14 @@ type SemanticCell struct {
 }
 
 type Manifest struct {
-	Schema     string         `json:"schema"`
-	Seed       int64          `json:"seed"`
-	Digest     string         `json:"digest"`
-	TotalSlots int            `json:"totalSlots"`
-	Cells      []SemanticCell `json:"cells"`
+	Schema                 string         `json:"schema"`
+	Seed                   int64          `json:"seed"`
+	Digest                 string         `json:"digest"`
+	TotalSlots             int            `json:"totalSlots"`
+	UniqueFinalInputs      int            `json:"uniqueFinalInputs"`
+	UniqueEarlyFinalInputs int            `json:"uniqueEarlyFinalInputs"`
+	HoldoutSlots           int            `json:"holdoutSlots"`
+	Cells                  []SemanticCell `json:"cells"`
 }
 
 func baseInput() verify.Input {
@@ -78,13 +81,32 @@ func opaqueToken(seed int64, cellID string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// ComputeManifestDigest hashes every cell's actual projected bytes, early
+// observation bytes, physical truth, expected verdicts/reasons, exclusion, and
+// holdout status so any input or oracle drift invalidates the manifest digest.
+func ComputeManifestDigest(cells []SemanticCell) string {
+	h := sha256.New()
+	for _, cell := range cells {
+		fmt.Fprintf(h, "%s|%s|%v|%v|%s|%s|%s|%s|%s\n",
+			cell.CellID, cell.Token, cell.Holdout, cell.Excluded, cell.ExcludeReason,
+			cell.PhysicalTruth, cell.ExpectedVerdict, cell.ExpectedReason, cell.EarlyExpected)
+		h.Write(cell.EarlyRaw)
+		h.Write([]byte{0})
+		h.Write(cell.RawInput)
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
 // BuildManifest builds the pre-registered C01..C12 x 4 profiles x 5 variants
 // grid (240 slots max; incompatible combinations explicitly marked excluded).
 func BuildManifest(seed int64) Manifest {
 	families := []string{"C01", "C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10", "C11", "C12"}
 	profiles := []string{"full", "masked", "incomplete", "unavailable"}
 	cells := make([]SemanticCell, 0, len(families)*len(profiles)*5)
-	h := sha256.New()
+	uniqueFinal := make(map[string]struct{})
+	uniqueEarlyFinal := make(map[string]struct{})
+	holdoutSlots := 0
 
 	for _, fam := range families {
 		for _, prof := range profiles {
@@ -98,6 +120,9 @@ func BuildManifest(seed int64) Manifest {
 					Variant: v,
 					Holdout: v >= 4,
 				}
+				if cell.Holdout {
+					holdoutSlots++
+				}
 				// Incompatible combinations explicitly excluded rather than silently dropped.
 				if (fam == "C08" || fam == "C10") && prof == "masked" {
 					cell.Excluded = true
@@ -107,18 +132,22 @@ func BuildManifest(seed int64) Manifest {
 					cell.ExcludeReason = "c10_has_no_authority_to_close_window"
 				} else {
 					buildCellInputs(&cell)
+					uniqueFinal[string(cell.RawInput)] = struct{}{}
+					uniqueEarlyFinal[string(cell.EarlyRaw)+"\x00"+string(cell.RawInput)] = struct{}{}
 				}
 				cells = append(cells, cell)
-				fmt.Fprintf(h, "%s|%s|%v|%s|%s|%s\n", cell.CellID, cell.Token, cell.Excluded, cell.ExcludeReason, cell.ExpectedVerdict, cell.ExpectedReason)
 			}
 		}
 	}
 	return Manifest{
-		Schema:     ManifestSchema,
-		Seed:       seed,
-		Digest:     hex.EncodeToString(h.Sum(nil))[:16],
-		TotalSlots: len(cells),
-		Cells:      cells,
+		Schema:                 ManifestSchema,
+		Seed:                   seed,
+		Digest:                 ComputeManifestDigest(cells),
+		TotalSlots:             len(cells),
+		UniqueFinalInputs:      len(uniqueFinal),
+		UniqueEarlyFinalInputs: len(uniqueEarlyFinal),
+		HoldoutSlots:           holdoutSlots,
+		Cells:                  cells,
 	}
 }
 
