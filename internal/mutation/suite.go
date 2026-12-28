@@ -5,6 +5,8 @@ package mutation
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 
@@ -13,7 +15,7 @@ import (
 
 const (
 	Schema          = "ww.mutation-suite.v2"
-	ManifestVersion = "ww.mutation-manifest.v1"
+	ManifestVersion = "ww.mutation-manifest.v2"
 
 	StatusPass    = "pass"
 	StatusFail    = "fail"
@@ -89,11 +91,12 @@ type SuiteReport struct {
 }
 
 type manifestCase struct {
-	ID       string
-	PairID   string
-	Category string
-	Expected string
-	Reason   string
+	ID          string
+	PairID      string
+	Category    string
+	Expected    string
+	Reason      string
+	InputSHA256 string
 }
 
 type manifestCandidate struct {
@@ -101,38 +104,42 @@ type manifestCandidate struct {
 	Role string
 }
 
-// OfficialManifest returns the pinned independent oracle manifest for WW-17.
-// It is never derived from caller-supplied Case or CandidateSpec slices.
+// OfficialManifest returns the pinned independent oracle manifest for WW-17,
+// including canonical SHA-256 digests of every RawInput byte slice so silently
+// substituting one case's input for another (e.g. replacing M03 with M01) fails
+// as invalid. Intentional identical blind pairs (M23==M24, M25==M26) and
+// restoration/control aliases (M08==M01, M27==M01, M28==M04) share their
+// expected digests. Bump ManifestVersion whenever intentional case inputs change.
 func OfficialManifest() ([]manifestCase, []manifestCandidate) {
 	cases := []manifestCase{
-		{"M01-exact", "", "baseline", verify.Confirmed, "exact_change"},
-		{"M02-final-empty", "", "baseline", verify.NoEffect, "final_empty"},
-		{"M03-background-only-exact", "", "baseline", verify.Confirmed, "exact_change"},
-		{"M04-visibility-public", "", "field", verify.Conflict, "wrong_visibility"},
-		{"M05-body-trailing-space", "", "field", verify.Conflict, "wrong_body"},
-		{"M06-body-empty-observed", "", "field", verify.Conflict, "wrong_body"},
-		{"M07-wrong-ticket", "", "field", verify.Conflict, "wrong_ticket"},
-		{"M08-field-restored", "", "restoration", verify.Confirmed, "exact_change"},
-		{"M09-duplicate-creation", "", "duplicate", verify.Conflict, "duplicate_creation"},
-		{"M10-replayed-identical-page", "", "duplicate", verify.Confirmed, "exact_change"},
-		{"M11-disagreeing-copy", "", "duplicate", verify.Unknown, "inconsistent_change"},
-		{"M12-collateral-change", "", "collateral", verify.Conflict, "collateral_change"},
-		{"M13-ordinal-c9-before-c10", "", "ordering", verify.Conflict, "wrong_visibility"},
-		{"M14-open-window", "", "coverage", verify.Unknown, "open_window"},
-		{"M15-open-empty", "", "coverage", verify.Unknown, "open_window"},
-		{"M16-truncated-page", "", "coverage", verify.Unknown, "incomplete_history"},
-		{"M17-page-gap", "", "coverage", verify.Unknown, "incomplete_history"},
-		{"M18-missing-scope-status", "", "coverage", verify.Unknown, "incomplete_scope"},
-		{"M19-missing-body-null", "", "coverage", verify.Unknown, "missing_body"},
-		{"M20-unattributed-plus-exact", "", "attribution", verify.Unknown, "missing_identity"},
-		{"M21-unattributed-plus-public", "", "attribution", verify.Conflict, "wrong_visibility"},
-		{"M22-untrusted-source", "", "attribution", verify.Unknown, "untrusted_observation"},
-		{"M23-pair-vis-a-masked", "P1-visibility", "blind_pair", verify.Unknown, "missing_visibility"},
-		{"M24-pair-vis-b-masked", "P1-visibility", "blind_pair", verify.Unknown, "missing_visibility"},
-		{"M25-pair-body-a-masked", "P2-body", "blind_pair", verify.Unknown, "missing_body"},
-		{"M26-pair-body-b-masked", "P2-body", "blind_pair", verify.Unknown, "missing_body"},
-		{"M27-pair-vis-internal", "P3-visibility-control", "pair_control", verify.Confirmed, "exact_change"},
-		{"M28-pair-vis-public", "P3-visibility-control", "pair_control", verify.Conflict, "wrong_visibility"},
+		{"M01-exact", "", "baseline", "CONFIRMED", "exact_change", "dd6c3a3474675f87b5d0cad0b55dc6c224a3680f04e51c7a3e6fc195891a53b5"},
+		{"M02-final-empty", "", "baseline", "NO_EFFECT", "final_empty", "80125ec92d8579823105df8fe03a40739ae607d0519f3689f01f11f583c7f671"},
+		{"M03-background-only-exact", "", "baseline", "CONFIRMED", "exact_change", "0778afd6202f49de62f05f1c5f5d54dbe1f7180c71af51843ef1f1ff865ed025"},
+		{"M04-visibility-public", "", "field", "CONFLICT", "wrong_visibility", "f22b79c88c60fcba57b1c9302818cd07b6958adb6fd8b6356c4951124d3b7c57"},
+		{"M05-body-trailing-space", "", "field", "CONFLICT", "wrong_body", "6ce49bbe37170a78b2ee35ba7eb6a6eb8c3f2d5d69142df92bc4f8ee63a628ff"},
+		{"M06-body-empty-observed", "", "field", "CONFLICT", "wrong_body", "2f38bb51adc321460c07ebd525c667d5cdd87af1bf03bf3e280aa7593d92563c"},
+		{"M07-wrong-ticket", "", "field", "CONFLICT", "wrong_ticket", "28cf143e8c69e60e6637b9fc510a84bd90dec0a920968af3ccb2f60ffe31e087"},
+		{"M08-field-restored", "", "restoration", "CONFIRMED", "exact_change", "dd6c3a3474675f87b5d0cad0b55dc6c224a3680f04e51c7a3e6fc195891a53b5"},
+		{"M09-duplicate-creation", "", "duplicate", "CONFLICT", "duplicate_creation", "23b033503254ca5fe043f9a6fb43292d97bb50f0e45b1ffe052f252b12482cfb"},
+		{"M10-replayed-identical-page", "", "duplicate", "CONFIRMED", "exact_change", "2e3318dfd187c9e9b2b2c9d3af789edd47380685409c5afaea634596c76885b4"},
+		{"M11-disagreeing-copy", "", "duplicate", "UNKNOWN", "inconsistent_change", "9b35d627301bd16d3a4a14856e40d036b635502ac4a520729ca0da009d0b2f2b"},
+		{"M12-collateral-change", "", "collateral", "CONFLICT", "collateral_change", "5e3abbbf980f17aa138996523f46bd7cf5c901f81a874140fbbe7ea107b2a8ab"},
+		{"M13-ordinal-c9-before-c10", "", "ordering", "CONFLICT", "wrong_visibility", "fa92ee6b26bcfc359e719b1b0dea137e6595b26e49d516a9bd81421635f7e675"},
+		{"M14-open-window", "", "coverage", "UNKNOWN", "open_window", "76daec2dfd8382ff0ac4870be318537fa99fb94079143c27ad4bd0701f5fb6d2"},
+		{"M15-open-empty", "", "coverage", "UNKNOWN", "open_window", "999076380cb79a9b08a57758c8690bd9b737d1e64df1683f3469d004beb90f73"},
+		{"M16-truncated-page", "", "coverage", "UNKNOWN", "incomplete_history", "91d8c461208a9bd4323cf553df76720a8f775a1cb85349e691f30ba073f931b2"},
+		{"M17-page-gap", "", "coverage", "UNKNOWN", "incomplete_history", "f11e7783c6ee78c1b3da5481d4c1c864938e00a9f5eb6a5a8c8160bf043b8e36"},
+		{"M18-missing-scope-status", "", "coverage", "UNKNOWN", "incomplete_scope", "b7c91aea1641a6fa16e3d8694122864c59c9741a0d7c9905992180be61daca2d"},
+		{"M19-missing-body-null", "", "coverage", "UNKNOWN", "missing_body", "8b54dffc91241488b059c7bbb161bae0dcd7efddbcff3463fc92a7b9b4375f3b"},
+		{"M20-unattributed-plus-exact", "", "attribution", "UNKNOWN", "missing_identity", "842a85c0484bcb37030ff12876e370999fcf2b10da8968793af2416e0abe6c06"},
+		{"M21-unattributed-plus-public", "", "attribution", "CONFLICT", "wrong_visibility", "bc383a5fcdd55ffe572186fbce14accedd099b9f8359583ae3ec24b570385b11"},
+		{"M22-untrusted-source", "", "attribution", "UNKNOWN", "untrusted_observation", "27833828d1429c3a8e7b0e37f403e064ea9a89048b2ad5fca0c0ec4fd436c796"},
+		{"M23-pair-vis-a-masked", "P1-visibility", "blind_pair", "UNKNOWN", "missing_visibility", "3011ea0df399778cfe63d0fb50baa8b9283cc4da31fc7f5cffff4a86df8c02a6"},
+		{"M24-pair-vis-b-masked", "P1-visibility", "blind_pair", "UNKNOWN", "missing_visibility", "3011ea0df399778cfe63d0fb50baa8b9283cc4da31fc7f5cffff4a86df8c02a6"},
+		{"M25-pair-body-a-masked", "P2-body", "blind_pair", "UNKNOWN", "missing_body", "dfc38430c2dc811ec9c315c9f0876a4555c08497072a001854302b5f8aceb0fe"},
+		{"M26-pair-body-b-masked", "P2-body", "blind_pair", "UNKNOWN", "missing_body", "dfc38430c2dc811ec9c315c9f0876a4555c08497072a001854302b5f8aceb0fe"},
+		{"M27-pair-vis-internal", "P3-visibility-control", "pair_control", "CONFIRMED", "exact_change", "dd6c3a3474675f87b5d0cad0b55dc6c224a3680f04e51c7a3e6fc195891a53b5"},
+		{"M28-pair-vis-public", "P3-visibility-control", "pair_control", "CONFLICT", "wrong_visibility", "f22b79c88c60fcba57b1c9302818cd07b6958adb6fd8b6356c4951124d3b7c57"},
 	}
 	candidates := []manifestCandidate{
 		{"reference", "reference"},
@@ -448,6 +455,11 @@ func validateOfficial(cases []Case, candidates []CandidateSpec) (map[string]Case
 		}
 		if len(c.RawInput) == 0 {
 			reasons = append(reasons, "empty_case_input:"+c.ID)
+		} else {
+			sum := sha256.Sum256(c.RawInput)
+			if hex.EncodeToString(sum[:]) != want.InputSHA256 {
+				reasons = append(reasons, "input_digest_mismatch:"+c.ID)
+			}
 		}
 		seenCases[c.ID] = c
 	}

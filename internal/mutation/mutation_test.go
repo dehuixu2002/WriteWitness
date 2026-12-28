@@ -22,7 +22,7 @@ func TestMutationSuiteKillsAllWeakBaselinesAndMutants(t *testing.T) {
 		raw, _ := json.MarshalIndent(report, "", "  ")
 		t.Fatalf("mutation suite gate failed:\n%s", raw)
 	}
-	if report.Schema != mutation.Schema || report.TotalCases != 28 || !report.BlindPairsByteEqual || !report.BlindPairProofsOK || !report.RestorationEqual {
+	if report.Schema != mutation.Schema || report.ManifestVersion != mutation.ManifestVersion || report.TotalCases != 28 || !report.BlindPairsByteEqual || !report.BlindPairProofsOK || !report.RestorationEqual {
 		t.Fatalf("unexpected suite invariants: %+v", report)
 	}
 
@@ -217,5 +217,40 @@ func TestBenchVisibilityGraderCompatibility(t *testing.T) {
 	rep := mutation.RunResearch(cases, mutation.DefaultCandidates()[:3])
 	if rep.Mode != "research" || rep.OK || !rep.Candidates[0].Passed || !rep.Candidates[1].Killed || !rep.Candidates[2].Killed {
 		t.Fatalf("unexpected bench visibility candidate outcomes: %+v", rep.Candidates)
+	}
+}
+
+func TestOfficialGateRejectsInputDriftAndKeepsIntentionalPairs(t *testing.T) {
+	cases := mutation.DefaultSuite()
+	byID := make(map[string][]byte, len(cases))
+	for _, c := range cases {
+		byID[c.ID] = c.RawInput
+	}
+	// Intentional identical pairs and restoration/control aliases must remain valid.
+	for _, pair := range [][2]string{
+		{"M23-pair-vis-a-masked", "M24-pair-vis-b-masked"},
+		{"M25-pair-body-a-masked", "M26-pair-body-b-masked"},
+		{"M01-exact", "M08-field-restored"},
+		{"M01-exact", "M27-pair-vis-internal"},
+		{"M04-visibility-public", "M28-pair-vis-public"},
+	} {
+		if !bytes.Equal(byID[pair[0]], byID[pair[1]]) {
+			t.Fatalf("expected intentional byte equality between %s and %s", pair[0], pair[1])
+		}
+	}
+
+	// Replacing M03's RawInput with M01's while keeping metadata intact must fail as invalid.
+	drifted := append([]mutation.Case{}, cases...)
+	for i := range drifted {
+		if drifted[i].ID == "M03-background-only-exact" {
+			drifted[i].RawInput = byID["M01-exact"]
+		}
+	}
+	rep := mutation.Run(drifted, mutation.DefaultCandidates())
+	if rep.OK || rep.Status != mutation.StatusInvalid {
+		t.Fatalf("expected invalid on M03 input drift, got status=%s ok=%v", rep.Status, rep.OK)
+	}
+	if !slices.Contains(rep.InvalidReasons, "input_digest_mismatch:M03-background-only-exact") {
+		t.Fatalf("missing input_digest_mismatch reason: %v", rep.InvalidReasons)
 	}
 }
