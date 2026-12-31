@@ -190,3 +190,10 @@ rehearse-failures: web-build verify-report evaluate db-test
 	python3 scripts/privacy.py
 	$(MAKE) db-smoke
 	node scripts/demo-lab-smoke.mjs
+
+.PHONY: candidate
+candidate:
+	python3 scripts/hygiene.py
+	python3 scripts/test_candidate.py
+	$(MAKE) evaluate bench-fault bench-reduced
+	python3 scripts/candidate.py

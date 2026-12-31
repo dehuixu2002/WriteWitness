@@ -246,8 +246,8 @@ See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-s
   - P0 · 4 h · Requires WW-26, WW-28
   - _Requirements: 8.4, 10.4_
 
-- [ ] 30. WW-30 · Cut a scoped candidate release
-  - Freeze lockfiles and versions. Package artifacts, checksums, demo recording, benchmark report and known limitations.
+- [x] 30. WW-30 · Cut a scoped candidate release
+  - Freeze lockfiles and versions. Package source, checksums, scripted demo materials, benchmark report and known limitations. [Local candidate procedure](../../candidate.md) requires a per-revision decision after extraction.
   - Acceptance — All blocking gates are green or the release is held with reasons. Publishing is a separate maintainer action.
   - Test — Re-run core CI, inspect the archive, rehearse rollback in isolation and check all reproduction commands.
   - P0 · 5 h · Requires WW-26, WW-27, WW-28, WW-29
