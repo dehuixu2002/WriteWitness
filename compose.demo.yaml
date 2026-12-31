@@ -37,6 +37,7 @@ services:
     env_file:
       - "${WW_DEMO_ENV_FILE:?set WW_DEMO_ENV_FILE}"
     environment:
+      WW_HOST_PROFILE: "${WW_HOST_PROFILE:-off}"
       WW_DEMO_DB_HOST: postgres
       WW_DEMO_DB_PORT: "5432"
       WW_DEMO_LISTEN: ":18080"

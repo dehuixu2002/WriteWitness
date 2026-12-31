@@ -69,6 +69,15 @@ func serveProposals(ctx context.Context, enrollment io.Reader) error {
 }
 
 func proposalServer(svc *proposal.Service, noteSchema, executeDescription string) *mcp.Server {
+	return toolsFor(svc.Call, noteSchema, executeDescription)
+}
+
+// PersistentTools uses the same bounded schemas and handlers as the pending profile.
+func PersistentTools(call func(context.Context, string, []byte) (proposal.Status, error)) *mcp.Server {
+	return toolsFor(call, fmt.Sprintf(noteSchemaFormat, "T-42"), "Execute the same independently approved operation once.")
+}
+
+func toolsFor(call func(context.Context, string, []byte) (proposal.Status, error), noteSchema, executeDescription string) *mcp.Server {
 	server := mcp.NewServer(implementation("ww-pending"), nil)
 	for _, spec := range []struct{ name, description, schema string }{
 		{"propose_note", "Propose one internal note for review. Maximum 512 UTF-8 bytes.", noteSchema},
@@ -78,7 +87,7 @@ func proposalServer(svc *proposal.Service, noteSchema, executeDescription string
 		// Use the raw SDK handler. Decoding to a map first would drop duplicate keys.
 		server.AddTool(&mcp.Tool{Name: spec.name, Description: spec.description, InputSchema: json.RawMessage(spec.schema)},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				status, err := svc.Call(ctx, spec.name, req.Params.Arguments)
+				status, err := call(ctx, spec.name, req.Params.Arguments)
 				if err != nil {
 					return &mcp.CallToolResult{IsError: true, StructuredContent: map[string]string{"code": err.Error()},
 						Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil

@@ -173,10 +173,11 @@ See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-s
   - P1 · 5 h · Requires WW-05, WW-10, WW-19
   - _Requirements: 6.5, 9.4_
 
-- [ ] 21. WW-21 · Check a real MCP host
+- [x] 21. WW-21 · Check a real MCP host
   - Use one locally installed supported host with the synthetic server. Record its version, profile, approval UX and disconnect behavior.
   - Acceptance — Publish pass, failure or untested for each step. No claim beyond measured cells.
   - Test — Test list, propose, reject, approve, one execution, reconnect and read status. If a host requires paid use, keep the transcript test separate.
+  - Evidence — Real `codex-cli 0.180.0-alpha.5.1` App Server (`make host-lab` + `scripts/host-accept.py`, ephemeral `HOME`/`CODEX_HOME`, zero inference turn, zero paid calls) passed end-to-end against persistent PostgreSQL 17 (`ww-host-private`, `WW_HOST_PROFILE=persistent`): tool discovery (exact 3 tools), bad-input rejections (`T-99`, `public`, foreign handle, changed body), pending execute (`0` calls), independent `review_a` reject (`DENIED`, `0/0` before and after fresh Codex process reconnect), independent `review_a` approve (`CONFIRMED`, `1/1` before and after fresh Codex process reconnect), and `302s` grant expiry (`EXPIRED`, `0/0`). Isolated Gemini CLI `0.18.4` handshake remains `PASS`. Interactive LLM-driven prompt loops and native host approval UI remain explicitly `UNTESTED` in [host-compatibility.md](../../host-compatibility.md). Default `ww-pending` / `ww host-stdio` remain pending-only.
   - P1 · 4 h · Requires WW-09, WW-18
   - _Requirements: 3.1, 3.2, 10.4_
 

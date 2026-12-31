@@ -197,3 +197,7 @@ candidate:
 	python3 scripts/test_candidate.py
 	$(MAKE) evaluate bench-fault bench-reduced
 	python3 scripts/candidate.py
+
+.PHONY: host-lab host-lab-stop host-lab-reset
+host-lab host-lab-stop host-lab-reset:
+	WW_HOST_PROFILE=persistent WW_DEMO_PROJECT=ww-host-private WW_DEMO_PORT=18089 sh scripts/demo-lab.sh $(if $(filter host-lab,$@),up,$(subst host-lab-,,$@))

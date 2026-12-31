@@ -19,6 +19,9 @@ import (
 )
 
 func run(args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 1 && args[0] == "host-bridge" {
+		return hostBridge(in, out)
+	}
 	if len(args) == 3 && args[0] == "recover" {
 		n, err := lab.Recover(context.Background(), args[1], args[2])
 		if err != nil {

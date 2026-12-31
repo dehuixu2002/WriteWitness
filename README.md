@@ -145,6 +145,6 @@ Each change follows three steps. Define the expected behavior, document the desi
 
 1. [Requirements](docs/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
 2. [Design](docs/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
-3. [Tasks](docs/specs/write-verification/tasks.md) tracks delivery. WW-01–20 and WW-22–24 cover core engineering and test infrastructure. WW-26–28 cover scoring, recovery and clean installation. WW-29–30 cover rehearsal and the [private candidate procedure](docs/candidate.md). Interactive host use (WW-21) and real inference (WW-25) remain untested.
+3. [Tasks](docs/specs/write-verification/tasks.md) tracks delivery across WW-01–30. On `feat/post-rc-hardening`, WW-21 passed real Codex App Server (`0.180.0-alpha.5.1`) MCP transport + PostgreSQL 17 lifecycle checks (`reject`, `approve`, fresh-process reconnect, `302s` grant expiry; interactive LLM UI and Gemini prompts remain `UNTESTED`), and WW-25 passed the authorized single-turn local `qwen3:1.7b` loopback pilot (`5/5 exact_proposal`, zero paid calls; multi-turn LLM and paid tiers remain disabled). WW-29–30 cover rehearsal and the [private candidate procedure](docs/candidate.md).
 
 See [contributing](CONTRIBUTING.md) for development checks and [third-party notices](THIRD_PARTY.md) for the license inventory. The repository is private. Public distribution awaits an owner decision.

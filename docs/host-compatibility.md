@@ -49,3 +49,17 @@ Note: `ww host-stdio` exits immediately when the host closes stdin. Remove `"$TM
 ## PostgreSQL-backed SDK lifecycle
 
 `make db-smoke` launches `host-db-lab` with disposable credentials. The driver discovers three tools, tests pending execution, independently rejects A and approves B, then recreates the SDK session and service to read and retry B by the original handle. The SDK ingress uses paired transports in one process. A separate MCP stdio fixture, restricted observer and PostgreSQL grader establish A=0 calls/0 effects and B=1 call/1 effect, including retry. The driver exposes no reviewer tool. This exercises neither the Gemini UI nor an LLM. An isolated Gemini CLI 0.18.4 handshake was repeated successfully. Interactive discovery, approval UX, execution and reconnect still require a separately authorized host session.
+
+## 4. Real Codex App Server (`codex-cli 0.180.0-alpha.5.1`, persistent PostgreSQL 17)
+
+Isolated acceptance runs (`make host-lab` + `python3 scripts/host-accept.py reject|approve|expire` + `make host-lab-reset`) launch `codex app-server` with an ephemeral temp `HOME`/`CODEX_HOME` and `model_provider="ollama"` (zero inference turn, zero paid calls) connected to the containerized persistent `ww host-bridge` profile (`WW_HOST_PROFILE=persistent`, project `ww-host-private`, loopback `127.0.0.1:18089`, PostgreSQL 17 internal-only, Unix socket mode `0600`). Existing `ww-pending` and `ww host-stdio` remain pending-only by default.
+
+| Step | Status | Evidence / notes |
+|---|---|---|
+| Tool discovery (`mcpServerStatus/list`) | `PASS` | Discovered exactly `propose_note`, `note_status`, `execute_note` on both initial and fresh reconnected `codex` processes |
+| Negative input rejections (`T-99`, `public`, foreign handle, changed body) | `PASS` | All returned `isError: true`; `calls=0, effects=0` |
+| Pending execute before review | `PASS` | Returned `state: "PENDING"`; `calls=0, effects=0` |
+| Reject flow + fresh Codex process reconnect | `PASS` | Independent `review_a` HTTP decision `reject` → `DENIED`; repeat & fresh-process status/execute stayed `DENIED`, `calls=0, effects=0` |
+| Approve flow + execute once + fresh Codex process reconnect | `PASS` | Independent `review_a` HTTP decision `approve` → `CONFIRMED`, `calls=1, effects=1`; repeat & fresh-process status/execute stayed `CONFIRMED`, `calls=1, effects=1` (zero resends) |
+| 300s approval grant expiry | `PASS` | After `302s` wait past approval, `execute_note` returned `EXPIRED`, `calls=0, effects=0` |
+| Interactive LLM-driven prompt loop & native UI approval (`--approval-mode`) | `UNTESTED` | This acceptance verifies Codex MCP client/transport against real PostgreSQL 17 without submitting an inference turn |

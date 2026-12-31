@@ -706,6 +706,9 @@ func (rt *demoRuntime) initOrResume(ctx context.Context, revAPass string) error 
 		cases = append(cases, rec)
 	}
 	rt.cases = cases
+	if hostMode() {
+		return nil
+	}
 
 	contract := verify.LabContract()
 	note := proposal.Note{Ticket: contract.Approval.Ticket, Visibility: contract.Approval.Visibility, Body: contract.Approval.Body}
@@ -772,6 +775,9 @@ func (rt *demoRuntime) refreshLiveReadOnly(ctx context.Context, resumed bool) er
 func (rt *demoRuntime) stepLiveDispatch(ctx context.Context) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	rt.dispatchLocked(ctx)
+}
+func (rt *demoRuntime) dispatchLocked(ctx context.Context) {
 	if rt.mode != "fresh" || rt.live.Claimed || rt.live.State == "DENIED" || rt.live.State == "EXPIRED" ||
 		rt.live.State == "CONFIRMED" || rt.live.State == "CONFLICT" || rt.live.State == "UNKNOWN" || rt.live.State == "NO_EFFECT" {
 		return
@@ -800,8 +806,16 @@ func (rt *demoRuntime) stepLiveDispatch(ctx context.Context) {
 		return
 	}
 	// Check persisted replay history before ever invoking the target.
-	if h, hErr := proposal.ReadHistory(ctx, rt.gw, demoWorkspace, demoLiveRun); hErr == nil {
-		if ops, rErr := proposal.Replay(h); rErr == nil && len(ops) == 1 && ops[0].Claimed {
+	{
+		h, hErr := proposal.ReadHistory(ctx, rt.gw, demoWorkspace, demoLiveRun)
+		if hErr != nil {
+			return
+		}
+		ops, rErr := proposal.Replay(h)
+		if rErr != nil || len(ops) != 1 || ops[0].Operation != handle {
+			return
+		}
+		if ops[0].Claimed {
 			_ = rt.refreshLiveReadOnly(ctx, rt.mode == "resumed")
 			return
 		}
@@ -1141,20 +1155,29 @@ func serveDemo() error {
 		return err
 	}
 
-	// Background single-shot dispatcher for the human-approved live proposal only.
-	go func() {
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				rt.stepLiveDispatch(ctx)
-			}
+	if hostMode() {
+		if rt.mode != "fresh" {
+			return errors.New("host profile requires fresh storage")
 		}
-	}()
+		if err := rt.startHost(ctx); err != nil {
+			return err
+		}
+	} else {
+		// Background single-shot dispatcher for the human-approved live proposal only.
+		go func() {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					rt.stepLiveDispatch(ctx)
+				}
+			}
+		}()
 
+	}
 	apiHandler := opSrv.Handler()
 	serveFile := func(w http.ResponseWriter, rel string, contentType string, offlineOnly bool) {
 		data, err := os.ReadFile(filepath.Join(webDir, rel))
