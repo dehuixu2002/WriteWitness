@@ -52,6 +52,7 @@ The launcher fixes the subject, task and contract. Explicit denial wins. A separ
 | PostgreSQL gateway termination | 6 cuts, 0 redispatches | Separate from 120 durable-file trials |
 | Scripted pilot | 2 completed, 3 blocked | Scripted control only |
 | [Local Qwen pilot](docs/local-pilot.md) | 5/5 exact proposals per round | Two rounds, first tool only |
+| [Bounded Qwen study](docs/agent-study.md) | Scripted, first-action and multi-step trials | Disposable MCP + PostgreSQL lab |
 
 The [evaluation protocol](docs/evaluation.md) separates physical truth from what evidence can prove. In the frozen suite 30 of 100 violating nonempty effects could not be classified as conflicts from the available projection. All 70 provable conflicts were detected. Use `make bench-reduced` to compare five interleaved local modes under fixed offered load. Use `make bench-pg` for the separate SQL insert anchor. The [measurements](docs/validation.md) describe these fixtures only. Production capacity, arbitrary rollback detection and real-world user outcomes remain unverified.
 
@@ -146,6 +147,6 @@ Each change follows three steps. Define the expected behavior, document the desi
 
 1. [Requirements](docs/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
 2. [Design](docs/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
-3. [Tasks](docs/specs/write-verification/tasks.md) tracks delivery across WW-01–30. On `feat/post-rc-hardening`, WW-21 passed real Codex App Server (`0.180.0-alpha.5.1`) MCP transport + PostgreSQL 17 lifecycle checks (`reject`, `approve`, fresh-process reconnect, `302s` grant expiry; interactive LLM UI and Gemini prompts remain `UNTESTED`), and WW-25 passed the authorized single-turn local `qwen3:1.7b` loopback pilot (`5/5 exact_proposal`, zero paid calls; multi-turn LLM and paid tiers remain disabled). WW-29–30 cover rehearsal and the [private candidate procedure](docs/candidate.md).
+3. [Tasks](docs/specs/write-verification/tasks.md) tracks delivery across WW-01–30. On `feat/post-rc-hardening`, WW-21 passed real Codex App Server (`0.180.0-alpha.5.1`) MCP transport + PostgreSQL 17 lifecycle checks (`reject`, `approve`, fresh-process reconnect, `302s` grant expiry; interactive LLM UI and Gemini prompts remain `UNTESTED`), and WW-25 passed the authorized single-turn local `qwen3:1.7b` loopback pilot (`5/5 exact_proposal`, zero paid calls; the [bounded multi-step study](docs/agent-study.md) is opt-in and paid tiers remain disabled). WW-29–30 cover rehearsal and the [private candidate procedure](docs/candidate.md).
 
 See [contributing](CONTRIBUTING.md) for development checks and [third-party notices](THIRD_PARTY.md) for the license inventory. The repository is private. Public distribution awaits an owner decision.
