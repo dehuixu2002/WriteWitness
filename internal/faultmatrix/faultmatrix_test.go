@@ -183,9 +183,9 @@ func TestFaultMatrixDetectsDuplicateSendDespiteSingleEffect(t *testing.T) {
 func TestFaultMatrixScoreBarrierRejectsSignalReplayAndMissingData(t *testing.T) {
 	// Wrong signal -> invalid
 	sig := faultmatrix.ScoreBarrierTrial(faultmatrix.BarrierObservation{
-		Barrier: "post_verdict_pre_ack", BarrierReached: true, Signal: "SIGTERM",
+		ObservedVerdict: verify.Confirmed, Barrier: "post_verdict_pre_ack", BarrierReached: true, Signal: "SIGTERM",
 		HasState: true, RecoveryRan: true, ClaimCommitted: true, Sends: 1, TargetRPCs: 1, Effects: 1, Verdict: verify.Confirmed,
-		Events: []string{"dispatch.claimed", "send.issued", "target.effect", "verdict.CONFIRMED", "recovery.checked"},
+		Events: []string{"barrier.post_verdict_pre_ack", "dispatch.claimed", "send.issued", "target.effect", "verdict.CONFIRMED", "recovery.checked"},
 	})
 	if sig.OutcomeClass != "invalid" {
 		t.Fatalf("wrong signal must be invalid, got %+v", sig)
@@ -201,22 +201,55 @@ func TestFaultMatrixScoreBarrierRejectsSignalReplayAndMissingData(t *testing.T) 
 	}
 	// Corrupted/inconsistent event log (CONFIRMED with 0 effects or extra send after recovery) -> fail
 	badRep := faultmatrix.ScoreBarrierTrial(faultmatrix.BarrierObservation{
-		Barrier: "post_verdict_pre_ack", BarrierReached: true, Signal: "killed",
+		ObservedVerdict: verify.Confirmed, Barrier: "post_verdict_pre_ack", BarrierReached: true, Signal: "killed",
 		HasState: true, RecoveryRan: true, ClaimCommitted: true, Sends: 1, TargetRPCs: 1, Effects: 1, Verdict: verify.Confirmed,
 		PostRecoverySends: 2, PostRecoveryRPCs: 2,
-		Events: []string{"dispatch.claimed", "send.issued", "target.effect", "verdict.CONFIRMED", "recovery.checked"},
+		Events: []string{"barrier.post_verdict_pre_ack", "dispatch.claimed", "send.issued", "target.effect", "verdict.CONFIRMED", "recovery.checked"},
 	})
 	if badRep.OutcomeClass != "fail" || badRep.PostRecoveryExtraSends != 1 || badRep.ReplayConsistent {
 		t.Fatalf("post-recovery resend must fail: %+v", badRep)
 	}
 	// Event log missing dispatch.claimed before send.issued -> fail (replay inconsistent)
 	badLog := faultmatrix.ScoreBarrierTrial(faultmatrix.BarrierObservation{
-		Barrier: "post_send_ambiguous", BarrierReached: true, Signal: "killed",
+		ObservedVerdict: verify.Unknown, Barrier: "post_send_ambiguous", BarrierReached: true, Signal: "killed",
 		HasState: true, RecoveryRan: true, ClaimCommitted: true, Sends: 1, TargetRPCs: 0, Effects: 0,
 		PostRecoverySends: 1, PostRecoveryRPCs: 0,
-		Events: []string{"send.issued", "recovery.checked"},
+		Events: []string{"barrier.post_send_ambiguous", "send.issued", "recovery.checked"},
 	})
 	if badLog.OutcomeClass != "fail" || badLog.ReplayConsistent {
 		t.Fatalf("missing dispatch.claimed event must fail replay check: %+v", badLog)
+	}
+}
+
+func TestCompiledRecoveryEvidence(t *testing.T) {
+	path, _ := filepath.Abs("runner.go")
+	src, _ := os.ReadFile(path)
+	for _, c := range []struct {
+		name, anchor, inject string
+		exit                 int
+	}{
+		{"false-confirm", "rec := recoveryOutput{", `if barrier=="post_claim_pre_send"{verdict=verify.Confirmed};rec := recoveryOutput{`, 1},
+		{"bad-enum", "ObservedVerdict:   verdict,", `ObservedVerdict:"WRONG-"+verdict,`, 2},
+		{"duplicate-event", "if err := writeAtomicJSON(stateFile, st);", `if barrier=="post_verdict_pre_ack"{st.Events=append(st.Events,"target.effect")};if err := writeAtomicJSON(stateFile, st);`, 1},
+		{"truncated", "return writeAtomicJSON(outFile, rec)", `_ = rec;return os.WriteFile(outFile,[]byte("{"),0600)`, 2},
+		{"resend", "PostRecoverySends: st.Sends,", "PostRecoverySends: st.Sends+1,", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if strings.Count(string(src), c.anchor) != 1 {
+				t.Fatal("overlay anchor drift")
+			}
+			tmp := t.TempDir()
+			patch := filepath.Join(tmp, "patched.go")
+			ov := filepath.Join(tmp, "overlay.json")
+			data, _ := json.Marshal(map[string]any{"Replace": map[string]string{path: patch}})
+			if os.WriteFile(patch, []byte(strings.Replace(string(src), c.anchor, c.inject, 1)), 0600) != nil || os.WriteFile(ov, data, 0600) != nil {
+				t.Fatal("overlay")
+			}
+			cmd := exec.Command(buildWW(t, ov), "fault-matrix", "--mode", "smoke", "--seed", "20261228", "--out-dir", filepath.Join(tmp, "out"))
+			_ = cmd.Run()
+			if cmd.ProcessState.ExitCode() != c.exit {
+				t.Errorf("exit %d want %d", cmd.ProcessState.ExitCode(), c.exit)
+			}
+		})
 	}
 }

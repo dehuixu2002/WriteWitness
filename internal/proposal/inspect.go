@@ -30,7 +30,9 @@ func (s *Service) Inspect(ctx context.Context, handle string, window readback.Wi
 	return recordEvidence(ctx, store.db, handle, []byte(s.scope.identity), window.RunID(), 0, evidence)
 }
 
-func recordEvidence(ctx context.Context, db *pgx.Conn, handle string, binding []byte, run string, generation int, evidence readback.Evidence) (verify.Result, error) {
+func recordEvidence(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, handle string, binding []byte, run string, generation int, evidence readback.Evidence) (verify.Result, error) {
 	result := evidence.Result
 	var recorded bool
 	err := db.QueryRow(ctx, `SELECT journal.record_observation($1::text::uuid,$2,$3,$4,$5,$6,$7::text::uuid,$8)`,

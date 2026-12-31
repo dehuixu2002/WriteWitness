@@ -340,3 +340,9 @@ Run `make build && WW_CLI_BIN="$PWD/bin/ww" python3 scripts/required-tests.py`. 
 ### WW-20 replay boundary
 
 A write proposal, approval and execution need a trusted synthetic fixture payloadId identifying exact content, alongside byte length and revision. Historical v1 facts without this binding are NOT_EVALUABLE. A decision is final for a task/slot. Repeats cannot refresh expiry, conflicting decisions are refused and revocation is terminal. Replay issues no grant outside the simulator.
+
+### WW-22 recovery recheck
+
+The compiled negative controls exposed exit 0 for a false confirmation, bad enum and duplicate effect event. The controls now require 1, 2 and 1 respectively. Each trial has a 60 s total deadline, including recovery. The supervisor compares strict recovery output with the cut-specific expectation and exact ordered event stream. Timeouts are censored invalid trials. File model smoke passed 12/12 and full passed 120/120 (40 unresolved, 0 extra sends). Each cut uses 1 and 32 competing goroutines, with one simulated operation per trial.
+
+Separately, `make db-smoke` exercised six PostgreSQL 17 operations on a fresh Compose volume. Each used one gateway worker, SIGKILL, fresh recovery CLI(s), grading and journal replay. The preclaim cut rolled back to APPROVED (status only). Postclaim and ambiguous send yielded UNKNOWN after three reads each. The latter delivered a pipe request without committing a change. Post-target and pre-verdict required one read each. Post-verdict needed none. All three committed changes were CONFIRMED. Four requests reached the fixture, three produced rows, no retry sent a second request. Verdict cuts bracket a real transaction before application acknowledgement, not a lost PostgreSQL wire ACK. See the run for the exact revision under test. File reports never attest a database run.

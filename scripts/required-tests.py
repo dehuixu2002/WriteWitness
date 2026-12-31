@@ -7,7 +7,7 @@ required = {
     "hostcontract": ["TestRealStdioHostAdapterDiscoveryAndProtocolCheck",
                      "TestSDKHostContractOperationsAAndBWithReconnect"],
     "faultmatrix": ["TestFaultMatrixSixSubprocessBarriersSmoke",
-                    "TestFaultMatrixDetectsDuplicateSendDespiteSingleEffect"],
+                    "TestFaultMatrixDetectsDuplicateSendDespiteSingleEffect", "TestEvidenceBounds", "TestCompiledRecoveryEvidence"],
     "report": ["TestBuildOfficialPassConsistencyAndArtifacts",
                "TestNegativeControlsFailAndInvalidExitCodes",
                "TestExecutableVerifyReportThreeExitStatesViaOverlay",

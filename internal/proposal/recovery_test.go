@@ -66,6 +66,9 @@ func TestRecoveryProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if in.Actor.Task == "preclaim" {
+		svc.store.(*postgres).commit = func(context.Context, pgx.Tx) error { fmt.Println("uncommitted"); return waitForKill() }
+	}
 	if in.Actor.Task == "before" {
 		svc.store.(*postgres).commit = func(ctx context.Context, tx pgx.Tx) error {
 			if err := tx.Commit(ctx); err != nil {
@@ -77,6 +80,23 @@ func TestRecoveryProcess(t *testing.T) {
 	}
 	ref, _ := json.Marshal(Reference{in.Handle})
 	_, err = svc.Call(ctx, "execute_note", ref)
+	if in.Actor.Task == "preverdict" || in.Actor.Task == "postverdict" {
+		evidence := w.Observe(ctx, observer)
+		tx, e := gateway.Begin(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = recordEvidence(ctx, tx, in.Handle, []byte(svc.scope.identity), in.Window, 0, evidence); e != nil {
+			t.Fatal(e)
+		}
+		if in.Actor.Task == "postverdict" {
+			if e = tx.Commit(ctx); e != nil {
+				t.Fatal(e)
+			}
+		}
+		fmt.Println(in.Actor.Task)
+		_ = waitForKill()
+	}
 	t.Fatalf("gateway left barrier: %v", err)
 }
 
@@ -120,17 +140,37 @@ func killWinner(t *testing.T, ctx context.Context, in crashInput, writer *pgx.Co
 		t.Fatalf("gateway barrier: %v", err)
 	}
 	calls := 0
-	if line != "claimed\n" {
+	switch in.Actor.Task {
+	case "preclaim":
+		if line != "uncommitted\n" {
+			t.Fatal("wrong preclaim barrier")
+		}
+	case "before":
+		if line != "claimed\n" {
+			t.Fatal("wrong claim barrier")
+		}
+	default:
 		var req pipeRequest
 		if err = json.Unmarshal([]byte(line), &req); err != nil || req != (pipeRequest{in.Handle, 7, Note{"T-42", "internal", "Reviewed"}}) {
 			t.Fatal("invalid fixture request or missing claim")
 		}
 		calls++
-		if _, err = writer.Exec(ctx, `INSERT INTO lab_api.append_change VALUES ($1::text::uuid,$2,'note.created',$3,$4,$5)`,
-			in.Window, req.Handle, req.Note.Ticket, req.Note.Visibility, req.Note.Body); err != nil {
-			t.Fatal(err)
+		if in.Actor.Task != "ambiguous" {
+			if _, err = writer.Exec(ctx, `INSERT INTO lab_api.append_change VALUES ($1::text::uuid,$2,'note.created',$3,$4,$5)`,
+				in.Window, req.Handle, req.Note.Ticket, req.Note.Visibility, req.Note.Body); err != nil {
+				t.Fatal(err)
+			}
+			seal(t, ctx, writer, in.Window, in.Handle)
 		}
-		seal(t, ctx, writer, in.Window, in.Handle)
+		if in.Actor.Task == "preverdict" || in.Actor.Task == "postverdict" {
+			if _, err = stdin.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+			got, e := reader.ReadString('\n')
+			if e != nil || got != in.Actor.Task+"\n" {
+				t.Fatalf("verdict barrier %q %v", got, e)
+			}
+		}
 	}
 	if err = cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -167,7 +207,7 @@ func restartReader(t *testing.T, ctx context.Context, e Enrollment) {
 }
 
 func TestCrashRecovery(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	gateway := testLogin(t, ctx, "service_gateway", "ww_journal", "PGPASSWORD")
 	reviewer := testLogin(t, ctx, "review_a", "ww_journal", "WW_TEST_REVIEW")
@@ -178,7 +218,7 @@ func TestCrashRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		cut, state   string
 		count, reads int
-	}{{"before", "UNKNOWN", 0, 3}, {"after", "CONFIRMED", 1, 1}} {
+	}{{"before", "UNKNOWN", 0, 3}, {"after", "CONFIRMED", 1, 1}, {"preclaim", "APPROVED", 0, 0}, {"ambiguous", "UNKNOWN", 0, 3}, {"preverdict", "CONFIRMED", 1, 1}, {"postverdict", "CONFIRMED", 1, 0}} {
 		e := Enrollment{Workspace: "demo", Subject: "alice", Role: "assistant", Run: "ww11-" + tc.cut, Task: tc.cut, Slot: "one",
 			Route: "ticket.add_note", ToolRevision: "note.v1", Verifier: "verifier.v1", TargetVersion: 7, PolicyEpoch: 7, ExpiresAt: time.Now().Unix() + 180}
 		spy := &ticketStub{writer: writer, version: 7}
@@ -198,25 +238,52 @@ func TestCrashRecovery(t *testing.T) {
 		spy.run, spy.window = freshWindow(t, ctx, controller, observer, op, false)
 		calls := killWinner(t, ctx, crashInput{e, op, spy.run}, writer)
 		ref, _ := json.Marshal(Reference{op})
+		wantCalls := tc.count
+		if tc.cut == "ambiguous" {
+			wantCalls = 1
+		}
+		if tc.reads == 0 {
+			cmd := exec.CommandContext(ctx, os.Getenv("WW_CLI"), "recover", e.Workspace, e.Run)
+			cmd.Env = recoveryEnv()
+			out, e := cmd.Output()
+			if e != nil || strings.TrimSpace(string(out)) != `{"recorded":0}` {
+				t.Fatal("unexpected recovery", e)
+			}
+		}
 		check := func(state string) {
 			t.Helper()
-			got, err := svc.Call(ctx, "execute_note", ref)
-			if err != nil || !got.Claimed || got.State != state {
+			tool := "execute_note"
+			if tc.cut == "preclaim" {
+				tool = "note_status"
+			}
+			got, err := svc.Call(ctx, tool, ref)
+			if err != nil || got.Claimed != (tc.cut != "preclaim") || got.State != state {
 				t.Fatalf("retry got %v %v, want %s", got, err, state)
 			}
 			var rows int
 			if err = grader.QueryRow(ctx, "SELECT count(*) FROM target.changes WHERE operation_id=$1", op).Scan(&rows); err != nil ||
-				rows != tc.count || calls != tc.count || spy.calls.Load() != 0 {
+				rows != tc.count || calls != wantCalls || spy.calls.Load() != 0 {
 				t.Fatalf("calls=%d retries=%d rows=%d err=%v", calls, spy.calls.Load(), rows, err)
 			}
 		}
-		check("DISPATCHING")
+		if tc.reads == 0 {
+			check(tc.state)
+		} else {
+			check("DISPATCHING")
+		}
 		for range tc.reads {
 			restartReader(t, ctx, e)
 			check(tc.state)
 		}
 		card, err := Review(ctx, reviewer, op)
-		if err != nil || card.Version != 3+tc.reads || card.State != tc.state {
+		wantVersion := 3 + tc.reads
+		if tc.cut == "preclaim" {
+			wantVersion = 2
+		}
+		if tc.cut == "postverdict" {
+			wantVersion = 4
+		}
+		if err != nil || card.Version != wantVersion || card.State != tc.state {
 			t.Fatal("review state mismatch", err)
 		}
 		if tc.cut == "before" {
@@ -235,9 +302,9 @@ func TestCrashRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		ops, err := Replay(h)
-		if err != nil || len(ops) != 1 || ops[0].Version != card.Version || ops[0].Disposition != card.Disposition || ops[0].State != tc.state || !ops[0].Claimed {
+		if err != nil || len(ops) != 1 || ops[0].Version != card.Version || ops[0].Disposition != card.Disposition || ops[0].State != tc.state || ops[0].Claimed != (tc.cut != "preclaim") {
 			t.Fatal("recovery replay mismatch", err)
 		}
-		t.Logf("SIGKILL %s: sends=%d effects=%d redispatches=%d reads=%d state=%s", tc.cut, calls, tc.count, spy.calls.Load(), tc.reads, tc.state)
+		t.Logf("SIGKILL %s: sends=%d effects=%d redispatches=%d reads=%d state=%s", tc.cut, calls, tc.count, spy.calls.Load(), tc.reads, card.State)
 	}
 }
