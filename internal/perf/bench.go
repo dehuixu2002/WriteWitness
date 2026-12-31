@@ -302,10 +302,24 @@ type timingSample struct {
 	sdkUs      float64
 	readbackUs float64
 	totalUs    float64
+	verdictUs  float64
 	durableEv  int64
 }
 
 func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
+	return runCell(spec, pol, journalPath, nil)
+}
+
+// cellProbe exposes additional timing only to the focused performance study.
+type cellProbe struct {
+	SyncCount        int
+	SyncNs           int64
+	Service, Verdict LatencySummary
+	DrainUs          float64
+	Allocs, Bytes    uint64
+}
+
+func runCell(spec CellSpec, pol *policy.Policy, journalPath string, probe *cellProbe) CellResult {
 	if pol == nil || spec.Measure <= 0 || spec.Warmup < 0 || spec.RateOpsSec > 1e9 || spec.PayloadB <= 0 || (!slices.Contains(Modes, spec.Mode) && spec.Mode != "noop_driver") {
 		return CellResult{Status: "invalid", ErrorReason: "invalid_spec"}
 	}
@@ -404,7 +418,7 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 			_, werr := jf.WriteString(line)
 			var serr error
 			if werr == nil {
-				serr = jf.Sync()
+				serr = syncJournal(jf, probe)
 			}
 			jMu.Unlock()
 			if werr != nil || serr != nil {
@@ -453,16 +467,18 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 			if err != nil || res.Verdict != verify.Confirmed {
 				return ts, false, true, false, false
 			}
+			vstart := time.Now()
 			jMu.Lock()
 			_, werr := jf.WriteString(fmt.Sprintf("{\"op\":%d,\"ev\":\"verdict.CONFIRMED\"}\n", id))
 			var serr error
 			if werr == nil {
-				serr = jf.Sync()
+				serr = syncJournal(jf, probe)
 			}
 			jMu.Unlock()
 			if werr != nil || serr != nil {
 				return ts, false, true, false, true
 			}
+			ts.verdictUs = float64(time.Since(vstart).Nanoseconds()) / 1e3
 			ts.durableEv++
 		}
 		ts.totalUs = float64(time.Since(enqueueAt).Nanoseconds()) / 1e3
@@ -485,6 +501,9 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 	}
 
 	// Discard warmup state before starting workers.
+	if probe != nil {
+		*probe = cellProbe{}
+	}
 	clear(targetNotes)
 	clear(claimed)
 	// Measured fixed-arrival phase (open-loop, bounded queue).
@@ -523,6 +542,11 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 		}()
 	}
 
+	var mem0 *runtime.MemStats
+	if probe != nil {
+		mem0 = new(runtime.MemStats)
+		runtime.ReadMemStats(mem0)
+	}
 	cpu0, _ := readRusage()
 	wallStart := time.Now()
 	interval := time.Second / time.Duration(spec.RateOpsSec)
@@ -553,14 +577,30 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 	if wait := time.Until(deadline); wait > 0 {
 		time.Sleep(wait)
 	}
+	drainStart := time.Now()
 	close(jobs)
 	wg.Wait()
 	wallSec := time.Since(wallStart).Seconds()
+	drain := time.Since(drainStart)
 	var closeErr error
 	if jf != nil {
 		closeErr = jf.Close()
 	}
 	cpu1, rss1 := readRusage()
+	if probe != nil {
+		end := new(runtime.MemStats)
+		runtime.ReadMemStats(end)
+		probe.Allocs = end.Mallocs - mem0.Mallocs
+		probe.Bytes = end.TotalAlloc - mem0.TotalAlloc
+		probe.DrainUs = float64(drain.Nanoseconds()) / 1e3
+		var service, verdict []float64
+		for _, s := range samples {
+			service = append(service, s.totalUs-s.queueUs)
+			verdict = append(verdict, s.verdictUs)
+		}
+		probe.Service = summarizeUs(service)
+		probe.Verdict = summarizeUs(verdict)
+	}
 	if wallSec <= 0 {
 		wallSec = 1e-9
 	}
@@ -925,4 +965,16 @@ func WriteReport(outDir string, rep Report) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(outDir, "report.json"), jb, 0644)
+}
+
+// Called only by the serialized writer. Exclude warmup from the study totals.
+func syncJournal(f interface{ Sync() error }, probe *cellProbe) error {
+	if probe == nil {
+		return f.Sync()
+	}
+	start := time.Now()
+	err := f.Sync()
+	probe.SyncCount++
+	probe.SyncNs += time.Since(start).Nanoseconds()
+	return err
 }
