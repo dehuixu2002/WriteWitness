@@ -1,3 +1,4 @@
+import copy
 import json
 import unittest
 from unittest.mock import patch
@@ -31,6 +32,30 @@ class Controls(unittest.TestCase):
                 for key, value in [("schema","unsupported"),("barriers",[]),("manifestDigest","changed")]:
                     path.write_text(json.dumps(dict(original, **{key:value})))
                     self.assertRaises(ValueError,ev.evaluate)
+
+    def test_contradictory_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for folder in ("fault-matrix", "perf", "pilot-scripted"):
+                shutil.copytree(ev.ROOT/folder, root/folder)
+            with patch.object(ev, "ROOT", root), patch.object(ev, "FAULT", root/"fault-matrix"):
+                ev.evaluate()
+                for group, path, key, value in [
+                    ("fault-matrix", "barriers", "effects", 2),
+                    ("fault-matrix", "barriers", "barrierReached", False),
+                    ("fault-matrix", "barriers", "events", []),
+                    ("fault-matrix", "barriers", "outcomeClass", "unsafe"),
+                    ("perf", "cells", "offered", 0),
+                    ("pilot-scripted", "tasks", "status", "failed"),
+                ]:
+                    f = root/group/"report.json"
+                    old = json.loads(f.read_text())
+                    data = copy.deepcopy(old)
+                    data[path][0][key] = value
+                    f.write_text(json.dumps(data))
+                    with self.subTest(key=key):
+                        self.assertRaises(ValueError, ev.evaluate)
+                    f.write_text(json.dumps(old))
 
     def test_join(self):
         oracle = json.loads((ev.FAULT/"oracle.json").read_text())

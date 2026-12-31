@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import hygiene
+import evaluate
 
 
 def digest(data):
@@ -61,6 +62,10 @@ def check_report(rep, sha, name):
         raise ValueError("incomplete failure matrix")
     if name == "perf-reduced" and (rep["mode"] != "reduced" or len(rep["cells"]) != 20):
         raise ValueError("incomplete reduced grid")
+    if name == "fault-matrix-full":
+        evaluate.check_trials(rep, 10)
+    if name == "perf-reduced":
+        evaluate.check_perf(rep, "reduced")
     if name == "evaluation" and rep["metrics"]["agreement"]["d"] != 225:
         raise ValueError("incomplete evaluation")
 

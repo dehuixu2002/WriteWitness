@@ -16,7 +16,7 @@ class Candidate(unittest.TestCase):
 
     def test_stale_or_partial_evidence(self):
         rep = dict(status="pass", mode="full", sourceSha="revision", dirtyTree=False, barrierPassed=120)
-        candidate.check_report(rep,"revision","fault-matrix-full")
+        self.assertRaises(ValueError,candidate.check_report,dict(rep,barriers=[]),"revision","fault-matrix-full")
         for key,value in [("dirtyTree",True), ("sourceSha","old"), ("status","fail"), ("barrierPassed",119)]:
             self.assertRaises(ValueError,candidate.check_report,dict(rep,**{key:value}),"revision","fault-matrix-full")
 
