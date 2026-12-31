@@ -12,6 +12,7 @@ import (
 	"writewitness.local/ww/internal/faultmatrix"
 	"writewitness.local/ww/internal/lab"
 	"writewitness.local/ww/internal/mutation"
+	"writewitness.local/ww/internal/pilot"
 	"writewitness.local/ww/internal/policy"
 	"writewitness.local/ww/internal/proposal"
 	"writewitness.local/ww/internal/strictjson"
@@ -19,6 +20,9 @@ import (
 )
 
 func run(args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 2 && args[0] == "pilot-selector" {
+		return pilot.SelectSteps(in, out, args[1], os.Getenv("WW_LOCAL_MODEL"), os.Getenv("WW_LOCAL_DIGEST"))
+	}
 	if len(args) == 1 && args[0] == "host-bridge" {
 		return hostBridge(in, out)
 	}

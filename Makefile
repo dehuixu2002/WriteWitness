@@ -91,6 +91,7 @@ budget-test: build
 	"$(GO)" test -race -v -count=1 ./internal/budget
 
 pilot-check: build
+	python3 scripts/agent-study-test.py
 	"$(GO)" test -race -v -count=1 ./internal/pilot
 	bin/ww pilot --source scripted --out-dir artifacts/pilot-scripted
 
@@ -205,3 +206,7 @@ host-lab host-lab-stop host-lab-reset:
 .PHONY: pilot-local-evaluate
 pilot-local-evaluate: pilot-check pilot-local
 	python3 scripts/pilot-compare.py
+
+.PHONY: pilot-agent
+pilot-agent: build
+	python3 scripts/agent-matrix.py

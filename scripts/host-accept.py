@@ -16,7 +16,7 @@ def host():
     with tempfile.TemporaryDirectory() as home:
         config='mcp_servers.writewitness={command="sh",args=['+json.dumps(str(ROOT/"scripts/host-bridge.sh"))+']}'
         p=subprocess.Popen(["codex","-c",config,"-c",'model_provider="ollama"',"app-server"],cwd=home,
-            env=dict(PATH=os.environ["PATH"],HOME=home,CODEX_HOME=home),stdin=subprocess.PIPE,
+            env=dict(PATH=os.environ["PATH"],HOME=home,CODEX_HOME=home,GIT_ALLOW_PROTOCOL=""),stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
         def rpc(method,params):
             signal.alarm(45)

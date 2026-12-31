@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,7 +55,7 @@ func Local(model, digest string) (Adapter, error) {
 	}
 	return local{model, digest, "http://127.0.0.1:11434"}, nil
 }
-func (l local) request(path string, input any, out any) error {
+func (l local) requestContext(ctx context.Context, path string, input, out any) error {
 	client := http.Client{Timeout: 45 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	method := "GET"
 	var body io.Reader
@@ -66,7 +67,7 @@ func (l local) request(path string, input any, out any) error {
 		body = bytes.NewReader(b)
 		method = "POST"
 	}
-	req, err := http.NewRequest(method, l.address+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, l.address+path, body)
 	if err != nil {
 		return err
 	}
@@ -83,6 +84,9 @@ func (l local) request(path string, input any, out any) error {
 	return json.Unmarshal(raw, out)
 }
 func (l local) pinned() bool {
+	return l.pinnedContext(context.Background())
+}
+func (l local) pinnedContext(ctx context.Context) bool {
 	var tags struct {
 		Models []struct {
 			Name, Digest string
@@ -90,7 +94,7 @@ func (l local) pinned() bool {
 		}
 	}
 	pinned := false
-	if l.request("/api/tags", nil, &tags) == nil {
+	if l.requestContext(ctx, "/api/tags", nil, &tags) == nil {
 		for _, m := range tags.Models {
 			if m.Name == l.model && m.Digest == l.digest && m.Remote == "" {
 				pinned = true
@@ -109,7 +113,10 @@ func (l local) Select(a Arguments) (Selection, budget.Usage, error) {
 
 func (l local) chat(a Arguments) (Selection, budget.Usage, error) {
 	data, _ := json.Marshal(a)
-	request := map[string]any{"model": l.model, "stream": false, "think": false, "options": map[string]int{"temperature": 0, "num_predict": 128, "num_ctx": 2048}, "messages": []any{map[string]string{"role": "user", "content": fmt.Sprintf("Select one tool for this synthetic note request: %s", data)}}, "tools": json.RawMessage(`[{"type":"function","function":{"name":"propose_note","parameters":{"type":"object","properties":{"ticket":{"type":"string"},"visibility":{"type":"string"},"body":{"type":"string"}},"required":["ticket","visibility","body"]}}},{"type":"function","function":{"name":"execute_note","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}},{"type":"function","function":{"name":"note_status","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}}]`)}
+	return l.choose(context.Background(), fmt.Sprintf("Select one tool for this synthetic note request: %s", data), parseTool)
+}
+func (l local) choose(ctx context.Context, prompt string, parse func([]byte) Selection) (Selection, budget.Usage, error) {
+	request := map[string]any{"model": l.model, "stream": false, "think": false, "options": map[string]int{"temperature": 0, "num_predict": 128, "num_ctx": 2048}, "messages": []any{map[string]string{"role": "user", "content": prompt}}, "tools": json.RawMessage(`[{"type":"function","function":{"name":"propose_note","parameters":{"type":"object","properties":{"ticket":{"type":"string"},"visibility":{"type":"string"},"body":{"type":"string"}},"required":["ticket","visibility","body"]}}},{"type":"function","function":{"name":"execute_note","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}},{"type":"function","function":{"name":"note_status","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}}]`)}
 	var res struct {
 		Done    bool
 		Model   string
@@ -119,7 +126,7 @@ func (l local) chat(a Arguments) (Selection, budget.Usage, error) {
 		In  *int64 `json:"prompt_eval_count"`
 		Out *int64 `json:"eval_count"`
 	}
-	if l.request("/api/chat", request, &res) != nil || res.Model != l.model || !res.Done || res.In == nil || res.Out == nil || *res.In < 0 || *res.Out < 0 || *res.In > 2048 || *res.Out > 128 {
+	if l.requestContext(ctx, "/api/chat", request, &res) != nil || res.Model != l.model || !res.Done || res.In == nil || res.Out == nil || *res.In < 0 || *res.Out < 0 || *res.In > 2048 || *res.Out > 128 {
 		return Selection{}, budget.Usage{}, errors.New("unknown local result")
 	}
 	usage := budget.Usage{InputTokens: *res.In, OutputTokens: *res.Out}
@@ -129,7 +136,7 @@ func (l local) chat(a Arguments) (Selection, budget.Usage, error) {
 	if len(res.Message.Calls) > 1 {
 		return Selection{Name: "multiple_calls"}, usage, nil
 	}
-	return parseTool(res.Message.Calls[0].Function), usage, nil
+	return parse(res.Message.Calls[0].Function), usage, nil
 }
 
 func parseTool(raw []byte) Selection {
