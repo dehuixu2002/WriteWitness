@@ -1,3 +1,16 @@
+## Sprint 3 · Recovery under contention & smoke exit-code propagation (`feat/post-rc-hardening`, 2026-12-31)
+
+- **Smoke exit-code propagation (`f8fb21c`)**: Split `test "$ts_rc" -eq 0` and `test "$checks_rc" -eq 0` in `db/smoke.sh` so client failures propagate cleanly instead of masking an earlier non-zero status.
+- **Recovery contention study (`cdc8bef`)**: Added `make db-recovery` (`WW_RECOVERY_STUDY=1`, `max_connections=160` only for the study variant) and `TestRecoveryStudy` covering post-`SIGKILL` late commits with stale generation-1 rejection, `1`/`8`/`32`/`64` independent gateway/observer races, and 20-wave mixed bursts across four isolated target databases sharing one journal (see [recovery-study.md](recovery-study.md)).
+- **Local handoff verification (`cdc8bef`, Apple M5, macOS `arm64`, Go `1.27.5`, PostgreSQL 17 in Docker)**:
+  - `make validate`, `go vet -tags dbintegration ./...`, and `make db-config` passed (`web/test`: `24` passed, `1` skipped because the live TypeScript client test runs inside `db-smoke`; `db/storage`: `9/9`).
+  - `make db-smoke` passed (`TestCrashRecovery` `8.84s`, `TestAttributionAndFinality` `13/13` in `4.11s`, `TestOperatorAPI` `1.13s`, `TestOperatorAPILiveServe` `2.15s`, live TypeScript client `PASS`).
+  - `make db-recovery` passed (`TestCrashRecovery` `8.90s`, `TestAttributionAndFinality` `13/13` in `4.12s`, `TestOperatorAPI` `1.12s`, `TestOperatorAPILiveServe` `1.74s`, `TestRecoveryStudy` `30.70s`: late commit `UNKNOWN -> CONFIRMED` with stale generation rejected, `1`/`8`/`32`/`64` races each `recorded=1` and `effects=1`, mixed `180/180` normal and `20/20` recovery, `200` effects, `0` redispatches, `recoveryServiceP95=5.341ms`, `recoveryBurstP95=11.647ms`, `gatewayWaitP95=5.775ms`, `contended=80/200`, `lockWaitSamples=0/339`).
+  - Together with the three prior local `make db-recovery` trials recorded in [recovery-study.md](recovery-study.md), four independent runs completed `720/720` normal and `80/80` recovery operations (`800` effects, `0` redispatches, `0/1,586` visible 1 ms `pg_locks` wait samples). These synthetic bursts do not establish production SLOs or performance trends.
+- **GitHub Actions**: [Verify run #53055335850](https://github.com/dehuixu2002/WriteWitness/actions/runs/53055335850) on `cdc8bef` passed `3/3` jobs (`demo-smoke`, `verify-report`, `local-lab`).
+
+---
+
 ## WW-21 & WW-25 post-RC completion (`feat/post-rc-hardening`, 2026-12-31)
 
 - **WW-21 (real Codex App Server `0.180.0-alpha.5.1` + PostgreSQL 17)**: Added opt-in `WW_HOST_PROFILE=persistent` (`cmd/ww/host_bridge.go`, `scripts/host-bridge.sh`, `scripts/host-accept.py`, `make host-lab` / `host-lab-stop` / `host-lab-reset`) preserving default pending-only `ww-pending`/`ww host-stdio`. In ephemeral `HOME`/`CODEX_HOME` with zero inference turns and zero paid calls: `reject` (`PASS reject DENIED fresh host reconnect`, `calls=0/effects=0`), `approve` (`PASS approve CONFIRMED fresh host reconnect`, `calls=1/effects=1`, zero resends), and `expire` (`302s` sleep past 300s grant TTL → `PASS expired`, `EXPIRED`, `calls=0/effects=0`) all passed against PostgreSQL 17 (`ww-host-private`). Interactive LLM-driven prompt loops and native host approval UI remain explicitly `UNTESTED` (see [host-compatibility.md](host-compatibility.md)).
