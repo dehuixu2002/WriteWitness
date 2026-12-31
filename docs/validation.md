@@ -336,3 +336,7 @@ The 6-minute target is a walkthrough schedule and has not been timed end-to-end 
 ### WW-19 required inventory
 
 Run `make build && WW_CLI_BIN="$PWD/bin/ww" python3 scripts/required-tests.py`. The gate checks package and top-level test names against Go JSON run/pass events. Missing, duplicate, renamed, failed and skipped tests invalidate the gate. Subtest failures and skips also block it.
+
+### WW-20 replay boundary
+
+A write proposal, approval and execution need a trusted synthetic fixture payloadId identifying exact content, alongside byte length and revision. Historical v1 facts without this binding are NOT_EVALUABLE. A decision is final for a task/slot. Repeats cannot refresh expiry, conflicting decisions are refused and revocation is terminal. Replay issues no grant outside the simulator.

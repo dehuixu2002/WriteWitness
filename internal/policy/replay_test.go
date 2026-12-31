@@ -24,7 +24,7 @@ func makeWriteFact(seq, at int64, id, task, slot, kind, vis string, bodyBytes in
 	return Fact{
 		Seq: seq, AtUnix: at, ID: id, Task: task, Slot: slot, DependsOn: deps, Kind: kind,
 		Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"),
-		Visibility: strPtr(vis), BodyBytes: intPtr(bodyBytes), ToolRevision: strPtr("note.v1"),
+		Visibility: strPtr(vis), PayloadID: "fixture-a", BodyBytes: intPtr(bodyBytes), ToolRevision: strPtr("note.v1"),
 		PolicyEpoch: i64Ptr(epoch),
 	}
 }
@@ -42,11 +42,11 @@ func TestPolicyReplayIdenticalBaselineAndDeterminism(t *testing.T) {
 		Facts: []Fact{
 			{Seq: 1, AtUnix: 100, ID: "f1", Task: "task-1", Slot: "s1", Kind: "propose",
 				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"), Visibility: strPtr("internal"),
-				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7), ObservedEffect: &obsApprove},
+				PayloadID: "fixture-a", BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7), ObservedEffect: &obsApprove},
 			makeWriteFact(2, 110, "f2", "task-1", "s1", "approve", "internal", 8, 7, "f1"),
 			{Seq: 3, AtUnix: 120, ID: "f3", Task: "task-1", Slot: "s1", DependsOn: []string{"f2"}, Kind: "execute",
 				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"), Visibility: strPtr("internal"),
-				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7), ObservedEffect: &obsAllow},
+				PayloadID: "fixture-a", BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7), ObservedEffect: &obsAllow},
 		},
 	}
 
@@ -126,7 +126,7 @@ func TestPolicyReplayMissingInputExpiryDuplicateRevisionAndInvalid(t *testing.T)
 		Facts: []Fact{
 			{Seq: 1, AtUnix: 10, ID: "m1", Task: "t1", Slot: "s1", Kind: "propose",
 				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"),
-				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7)},
+				PayloadID: "fixture-a", BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7)},
 		},
 	}
 	rm := Replay(docMiss, base, base)
@@ -151,7 +151,7 @@ func TestPolicyReplayMissingInputExpiryDuplicateRevisionAndInvalid(t *testing.T)
 			makeWriteFact(11, 1010, "ra", "t-rev", "s1", "approve", "internal", 8, 7, "rp"),
 			{Seq: 12, AtUnix: 1020, ID: "re", Task: "t-rev", Slot: "s1", Kind: "execute",
 				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"), Visibility: strPtr("internal"),
-				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v2"), PolicyEpoch: i64Ptr(7)},
+				PayloadID: "fixture-a", BodyBytes: intPtr(8), ToolRevision: strPtr("note.v2"), PolicyEpoch: i64Ptr(7)},
 		},
 	}
 	re := Replay(docEdge, base, base)
@@ -182,7 +182,7 @@ func TestPolicyReplayMissingInputExpiryDuplicateRevisionAndInvalid(t *testing.T)
 		Facts: []Fact{
 			{Seq: 1, AtUnix: 10, ID: "c1", Task: "t1", Slot: "s1", Kind: "propose",
 				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"), Visibility: strPtr("public"),
-				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7), ObservedEffect: &obsAllow},
+				PayloadID: "fixture-a", BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7), ObservedEffect: &obsAllow},
 		},
 	}
 	if rc := Replay(docContra, base, base); rc.Valid || rc.BaselineConsistent {
@@ -265,7 +265,7 @@ func TestPolicyReplayTaskQuotaDependenciesAndPayloadBinding(t *testing.T) {
 		Facts: []Fact{
 			{Seq: 1, AtUnix: 100, ID: "p1", Task: "t1", Slot: "s1", Kind: "propose",
 				Action: strPtr(Write), Role: strPtr("assistant"), Target: strPtr("T-42"),
-				BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7)}, // missing visibility
+				PayloadID: "fixture-a", BodyBytes: intPtr(8), ToolRevision: strPtr("note.v1"), PolicyEpoch: i64Ptr(7)}, // missing visibility
 			makeWriteFact(2, 110, "a1", "t1", "s1", "approve", "internal", 8, 7, "p1"),
 			makeWriteFact(3, 120, "e1", "t1", "s1", "execute", "internal", 8, 7, "a1"),
 		},
@@ -273,5 +273,42 @@ func TestPolicyReplayTaskQuotaDependenciesAndPayloadBinding(t *testing.T) {
 	rmd := Replay(docMissDep, base, base)
 	if rmd.BaselineWrites != 0 || rmd.Steps[2].BaselineStatus == "SCORED" || rmd.Steps[2].CandidateStatus == "SCORED" {
 		t.Fatalf("fact depending on NOT_EVALUABLE predecessor must not be SCORED write: %+v", rmd.Steps)
+	}
+}
+
+func TestReplayDecisionLifetime(t *testing.T) {
+	p, _ := Default()
+	for _, c := range []struct {
+		decision string
+		at       int64
+		want     int
+		reason   string
+	}{
+		{"approve", 420, 0, "grant_expired"}, {"approve", 410, 0, "grant_expired"}, {"approve", 409, 1, "simulated_write_committed"}, {"reject", 401, 1, "simulated_write_committed"}, {"revoke", 401, 0, "operator_rejected"},
+	} {
+		d := FactsDoc{Schema: FactsSchema, Facts: []Fact{
+			makeWriteFact(1, 100, "p", "t", "s", "propose", "internal", 8, 7),
+			makeWriteFact(2, 110, "a", "t", "s", "approve", "internal", 8, 7, "p"),
+			makeWriteFact(3, 400, "b", "t", "s", c.decision, "internal", 8, 7, "a"),
+			makeWriteFact(4, c.at, "x", "t", "s", "execute", "internal", 8, 7, "b"),
+			makeWriteFact(5, 430, "again", "t", "s", "approve", "internal", 8, 7, "x"),
+			makeWriteFact(6, 440, "retry", "t", "s", "execute", "internal", 8, 7, "again"),
+		}}
+		r := Replay(d, p, p)
+		if !r.Valid || r.BaselineWrites != c.want || r.CandidateWrites != c.want || r.Steps[3].BaselineReason != c.reason || r.Steps[2].BaselineEffect != Deny || r.Steps[4].BaselineEffect != Deny {
+			t.Errorf("%+v: writes %d, step %s", c, r.BaselineWrites, r.Steps[3].BaselineReason)
+		}
+	}
+}
+
+func TestReplayEqualLengthPayload(t *testing.T) {
+	p, _ := Default()
+	for _, id := range []string{"", "fixture-b"} {
+		d := FactsDoc{Schema: FactsSchema, Facts: []Fact{makeWriteFact(1, 100, "p", "t", "s", "propose", "internal", 8, 7), makeWriteFact(2, 110, "a", "t", "s", "approve", "internal", 8, 7, "p"), makeWriteFact(3, 120, "x", "t", "s", "execute", "internal", 8, 7, "a")}}
+		d.Facts[2].PayloadID = id
+		r := Replay(d, p, p)
+		if r.BaselineWrites+r.CandidateWrites != 0 || !r.Valid || (id == "" && r.NotEvaluableFacts != 1) || (id != "" && r.Steps[2].BaselineReason != "approved_payload_mismatch") {
+			t.Fatal(r)
+		}
 	}
 }

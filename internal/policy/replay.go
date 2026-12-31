@@ -25,6 +25,7 @@ type Fact struct {
 	Role           *string  `json:"role,omitempty"`
 	Target         *string  `json:"target,omitempty"`
 	Visibility     *string  `json:"visibility,omitempty"`
+	PayloadID      string   `json:"payloadId,omitempty"`
 	BodyBytes      *int     `json:"bodyBytes,omitempty"`
 	ToolRevision   *string  `json:"toolRevision,omitempty"`
 	PolicyEpoch    *int64   `json:"policyEpoch,omitempty"`
@@ -94,23 +95,25 @@ type ReplayReport struct {
 }
 
 type simProposal struct {
-	task       string
-	target     string
-	visibility string
-	bodyBytes  int
-	toolRev    string
-	epoch      int64
+	task          string
+	target        string
+	visibility    string
+	payload, role string
+	bodyBytes     int
+	toolRev       string
+	epoch         int64
 }
 
 type simGrant struct {
-	task       string
-	target     string
-	visibility string
-	bodyBytes  int
-	epoch      int64
-	toolRev    string
-	expiresAt  int64
-	active     bool
+	task          string
+	target        string
+	visibility    string
+	payload, role string
+	bodyBytes     int
+	epoch         int64
+	toolRev       string
+	expiresAt     int64
+	active        bool
 }
 
 type simState struct {
@@ -151,7 +154,10 @@ func missingFields(f Fact) []string {
 	if f.PolicyEpoch == nil || *f.PolicyEpoch < 1 {
 		miss = append(miss, "policyEpoch")
 	}
-	if f.Kind == "propose" || f.Kind == "execute" {
+	if f.Kind == "propose" || f.Kind == "execute" || f.Kind == "approve" {
+		if strings.TrimSpace(f.PayloadID) == "" {
+			miss = append(miss, "payloadId")
+		}
 		if f.BodyBytes == nil || *f.BodyBytes < 0 {
 			miss = append(miss, "bodyBytes")
 		}
@@ -173,6 +179,9 @@ func evalStep(p *Policy, st *simState, f Fact) (effect, reason string, matches [
 	effect, reason, matches = dec.Effect, dec.Reason, dec.Matches
 	sk := slotKey(f.Task, f.Slot)
 
+	if f.Kind != "read" && *f.Action != Write {
+		return Deny, "invalid_write_action", matches, false
+	}
 	switch f.Kind {
 	case "propose":
 		if effect == Deny {
@@ -185,7 +194,7 @@ func evalStep(p *Policy, st *simState, f Fact) (effect, reason string, matches [
 			return Deny, "slot_already_reserved", matches, false
 		}
 		st.reserved[sk] = simProposal{
-			task:       f.Task,
+			payload: f.PayloadID, role: *f.Role, task: f.Task,
 			target:     *f.Target,
 			visibility: *f.Visibility,
 			bodyBytes:  *f.BodyBytes,
@@ -198,14 +207,14 @@ func evalStep(p *Policy, st *simState, f Fact) (effect, reason string, matches [
 		if effect == Deny {
 			return effect, reason, matches, false
 		}
-		if st.rejected[sk] || st.consumed[sk] {
+		if _, decided := st.grants[sk]; decided || st.rejected[sk] || st.consumed[sk] {
 			return Deny, "already_decided_or_consumed", matches, false
 		}
 		prop, ok := st.reserved[sk]
 		if !ok {
 			return Deny, "missing_reservation", matches, false
 		}
-		if prop.task != f.Task || prop.target != *f.Target || prop.visibility != *f.Visibility || prop.epoch != *f.PolicyEpoch {
+		if prop.payload != f.PayloadID || prop.role != *f.Role || prop.task != f.Task || prop.target != *f.Target || prop.visibility != *f.Visibility || prop.epoch != *f.PolicyEpoch {
 			return Deny, "approved_payload_mismatch", matches, false
 		}
 		if f.BodyBytes != nil && *f.BodyBytes != prop.bodyBytes {
@@ -215,7 +224,7 @@ func evalStep(p *Policy, st *simState, f Fact) (effect, reason string, matches [
 			return Deny, "tool_revision_changed", matches, false
 		}
 		st.grants[sk] = simGrant{
-			task:       prop.task,
+			payload: prop.payload, role: prop.role, task: prop.task,
 			target:     prop.target,
 			visibility: prop.visibility,
 			bodyBytes:  prop.bodyBytes,
@@ -227,11 +236,18 @@ func evalStep(p *Policy, st *simState, f Fact) (effect, reason string, matches [
 		return Allow, "approved_grant_recorded", matches, false
 
 	case "reject":
+		if _, ok := st.reserved[sk]; !ok {
+			return Deny, "missing_reservation", matches, false
+		}
+		if _, ok := st.grants[sk]; ok || st.consumed[sk] || st.rejected[sk] {
+			return Deny, "decision_conflict", matches, false
+		}
 		st.rejected[sk] = true
 		delete(st.grants, sk)
 		return Deny, "operator_rejected", matches, false
 
 	case "revoke":
+		st.rejected[sk] = true
 		delete(st.grants, sk)
 		return Deny, "grant_revoked", matches, false
 
@@ -258,15 +274,13 @@ func evalStep(p *Policy, st *simState, f Fact) (effect, reason string, matches [
 		if g.toolRev != "" && g.toolRev != *f.ToolRevision {
 			return Deny, "tool_revision_changed", matches, false
 		}
-		if g.task != f.Task || g.target != *f.Target || g.visibility != *f.Visibility || g.bodyBytes != *f.BodyBytes {
+		if g.payload != f.PayloadID || g.role != *f.Role || g.task != f.Task || g.target != *f.Target || g.visibility != *f.Visibility || g.bodyBytes != *f.BodyBytes {
 			return Deny, "approved_payload_mismatch", matches, false
 		}
 		if f.AtUnix >= g.expiresAt {
-			delete(st.grants, sk)
 			return Deny, "grant_expired", matches, false
 		}
 		if st.taskWrites[f.Task] >= p.limits.Writes {
-			delete(st.grants, sk)
 			return Deny, "task_quota_exceeded", matches, false
 		}
 		st.consumed[sk] = true
@@ -333,7 +347,7 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 			rep.Valid = false
 			rep.InvalidReasons = append(rep.InvalidReasons, fmt.Sprintf("non_monotonic_seq:%d", f.Seq))
 		}
-		if i > 0 && f.AtUnix < prevAt {
+		if f.AtUnix < 0 || f.AtUnix > 1<<62 || i > 0 && f.AtUnix < prevAt {
 			rep.Valid = false
 			rep.InvalidReasons = append(rep.InvalidReasons, fmt.Sprintf("non_monotonic_timestamp:%s", f.ID))
 		}
@@ -358,7 +372,7 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 			}
 		}
 		seenIDs[f.ID] = true
-		if f.Task == "" || f.Slot == "" {
+		if strings.ContainsRune(f.Task+f.Slot+f.ID, 0) || f.Task == "" || f.Slot == "" {
 			rep.Valid = false
 			rep.InvalidReasons = append(rep.InvalidReasons, "missing_task_or_slot:"+f.ID)
 		}
@@ -384,7 +398,7 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 			Seq: f.Seq, FactID: f.ID, Task: f.Task, Slot: f.Slot, Kind: f.Kind,
 		}
 		sk := slotKey(f.Task, f.Slot)
-		depMissing := false
+		depMissing := notEvalIDs[sk]
 		for _, dep := range f.DependsOn {
 			if notEvalIDs[dep] {
 				depMissing = true
@@ -393,6 +407,9 @@ func Replay(doc FactsDoc, baseline, candidate *Policy) ReplayReport {
 		miss := missingFields(f)
 		if len(miss) > 0 || depMissing {
 			notEvalIDs[f.ID] = true
+			if f.Kind != "read" {
+				notEvalIDs[sk] = true
+			}
 			reason := "dependent_missing_fact"
 			if len(miss) > 0 {
 				reason = "missing_" + strings.Join(miss, ",")
