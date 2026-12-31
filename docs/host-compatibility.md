@@ -45,3 +45,7 @@ rm -rf "$TMP_H"   # Stop / remove isolated config cleanly
 ```
 
 Note: `ww host-stdio` exits immediately when the host closes stdin. Remove `"$TMP_H"` to discard the temporary configuration.
+
+## PostgreSQL-backed SDK lifecycle
+
+`make db-smoke` launches `host-db-lab` with disposable credentials. The driver discovers three tools, tests pending execution, independently rejects A and approves B, then recreates the SDK session and service to read and retry B by the original handle. The SDK ingress uses paired transports in one process. A separate MCP stdio fixture, restricted observer and PostgreSQL grader establish A=0 calls/0 effects and B=1 call/1 effect, including retry. The driver exposes no reviewer tool. This exercises neither the Gemini UI nor an LLM. An isolated Gemini CLI 0.18.4 handshake was repeated successfully. Interactive discovery, approval UX, execution and reconnect still require a separately authorized host session.

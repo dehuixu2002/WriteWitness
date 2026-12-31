@@ -199,6 +199,10 @@ SQL
      FROM journal.observations o JOIN journal.dispatch_claims c USING(handle)
      WHERE c.run_id LIKE 'ww12-%';"
   echo "PASS: WW-12 attribution, pagination, delayed commit, lock contention and blindness"
+  env -i PATH="$PATH" LC_ALL=C WW_DISPOSABLE=yes PGHOST="$PGHOST" PGPASSWORD="$gateway_key" \
+    WW_TEST_REVIEW="$a_key" WW_TEST_CONTROL="$control_key" WW_TEST_OBSERVER="$observer_key" \
+    WW_TEST_WRITER="$fixture_key" WW_TEST_GRADER="$grader_key" "$cli" host-db-lab
+  echo "PASS: persistent SDK reconnect A=0 B=1"
 fi
 
 . ./fence-checks.sh

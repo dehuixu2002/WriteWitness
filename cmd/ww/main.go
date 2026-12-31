@@ -46,6 +46,9 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	if len(args) >= 1 && args[0] == "fault-matrix" {
 		return runFaultMatrix(args[1:], out)
 	}
+	if len(args) == 1 && args[0] == "host-db-lab" {
+		return lab.HostDB(context.Background())
+	}
 	if len(args) == 1 && args[0] == "host-stdio" {
 		return serveHostStdio(context.Background())
 	}
@@ -165,6 +168,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	}
 	return fmt.Errorf("usage: ww check < input.json | ww replay < history.json | ww mutate | ww verify-report [--out-dir DIR] [--source SRC] [--revision REV] | ww policy-replay --candidate PATH [--facts PATH] [--baseline PATH] [--format json|table] | ww host-stdio | ww fault-matrix [--mode smoke|full] [--seed N] [--out-dir DIR] | ww perf [--mode smoke|plan|full] [--confirm-long] [--out-dir DIR] | ww pilot [--source scripted|local-model|paid|replay] [--out-dir DIR] | ww demo | ww demo-serve | ww demo-health | ww proposal-demo | ww proposal-demo-db | ww policy-check < policy.json | ww recover WORKSPACE RUN | ww review HANDLE | ww acknowledge HANDLE VERSION | ww decide HANDLE VERSION approve|reject | ww walkthrough (via make walkthrough)")
 }
+
 type exitError struct {
 	code int
 	msg  string

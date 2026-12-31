@@ -64,11 +64,16 @@ func serveProposals(ctx context.Context, enrollment io.Reader) error {
 	}
 	// EnrollWithContract validates the trusted ticket against the policy domain.
 	noteSchema := fmt.Sprintf(noteSchemaFormat, in.Contract.Approval.Ticket)
+	server := proposalServer(svc, noteSchema, "Pending proposals require operator review. This profile never writes.")
+	return server.Run(ctx, &mcp.StdioTransport{MaxLineLength: strictjson.MaxBytes})
+}
+
+func proposalServer(svc *proposal.Service, noteSchema, executeDescription string) *mcp.Server {
 	server := mcp.NewServer(implementation("ww-pending"), nil)
 	for _, spec := range []struct{ name, description, schema string }{
 		{"propose_note", "Propose one internal note for review. Maximum 512 UTF-8 bytes.", noteSchema},
 		{"note_status", "Read the status of this enrollment's proposal.", refSchema},
-		{"execute_note", "Pending proposals require operator review. This profile never writes.", refSchema},
+		{"execute_note", executeDescription, refSchema},
 	} {
 		// Use the raw SDK handler. Decoding to a map first would drop duplicate keys.
 		server.AddTool(&mcp.Tool{Name: spec.name, Description: spec.description, InputSchema: json.RawMessage(spec.schema)},
@@ -82,7 +87,7 @@ func serveProposals(ctx context.Context, enrollment io.Reader) error {
 				return &mcp.CallToolResult{StructuredContent: status, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
 			})
 	}
-	return server.Run(ctx, &mcp.StdioTransport{MaxLineLength: strictjson.MaxBytes})
+	return server
 }
 
 func demoIdentity() proposal.Enrollment {
