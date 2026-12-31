@@ -31,11 +31,11 @@ func runPerf(args []string, out io.Writer) error {
 			return exitError{code: 2, msg: fmt.Sprintf("unknown flag %q", args[i])}
 		}
 	}
-	if mode != "smoke" && mode != "plan" && mode != "full" {
-		return exitError{code: 2, msg: "--mode must be smoke, plan, or full"}
+	if mode != "smoke" && mode != "plan" && mode != "full" && mode != "reduced" {
+		return exitError{code: 2, msg: "--mode must be smoke, reduced, plan, or full"}
 	}
 	if mode == "full" && !confirmLong {
-		return exitError{code: 2, msg: "full matrix takes ~5.63 hours (270 cells x 75s); pass --confirm-long to run or --mode plan to print the plan"}
+		return exitError{code: 2, msg: "full matrix takes at least 6 hours (288 cells x 75s); pass --confirm-long to run or --mode plan to print the plan"}
 	}
 	sha, dirty := gitMeta()
 	rep, err := perf.Run(perf.Options{Mode: mode, SourceSHA: sha, DirtyTree: dirty})

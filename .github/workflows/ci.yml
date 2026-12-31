@@ -125,6 +125,7 @@ jobs:
           make host-contract
           make bench-fault-smoke
           make bench-perf-smoke
+          python3 scripts/perf-negative.py
           make budget-test
           make pilot-check
           make pilot-local

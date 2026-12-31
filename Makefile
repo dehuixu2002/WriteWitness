@@ -27,7 +27,7 @@ help:
 	@echo "make bench-fault-smoke   Run WW-22 seeded 240-slot semantic matrix + 12 barrier SIGKILL smoke"
 	@echo "make bench-fault         Run WW-22 full 240-slot matrix + 120 barrier SIGKILL trials"
 	@echo "make bench-perf-smoke    Run WW-23 offline fixed-arrival smoke benchmark (5 modes + control)"
-	@echo "make bench-perf          Print WW-23 5.63-hour full matrix plan (use --confirm-long to execute)"
+	@echo "make bench-perf          Print WW-23 6-hour full matrix plan (use --confirm-long to execute)"
 	@echo "make budget-test         Run WW-24 offline optional model budget & pre-reservation tests"
 	@echo "make pilot-check         Run WW-25 scripted 5-task baseline & zero-key skip tests"
 	@echo "make pilot-local         Check for local model runtime (skips cleanly with SKIPPED if absent)"
@@ -168,3 +168,11 @@ proposals: build
 
 policy: build
 	bin/ww policy-check < internal/policy/default.json
+
+.PHONY: bench-reduced
+bench-reduced: build
+	bin/ww perf --mode reduced --out-dir artifacts/perf-reduced
+
+.PHONY: bench-pg
+bench-pg:
+	sh scripts/pg-anchor.sh

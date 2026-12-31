@@ -23,7 +23,7 @@ func TestPerfSmokeAccountingAndDescriptiveLabels(t *testing.T) {
 	if !rep.Targets.TargetOnly {
 		t.Fatalf("frozen targets must remain labeled targetOnly")
 	}
-	if rep.FullPlan.Cells != 270 || rep.FullPlan.TotalEstimatedSeconds != 270*75 {
+	if rep.FullPlan.Cells != 288 || rep.FullPlan.Primary != 270 || rep.FullPlan.Anchors != 18 || rep.FullPlan.TotalEstimatedSeconds != 288*75 {
 		t.Fatalf("unexpected full matrix plan: %+v", rep.FullPlan)
 	}
 	if len(rep.Cells) != 14 {

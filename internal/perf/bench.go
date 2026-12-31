@@ -88,6 +88,9 @@ type CellSpec struct {
 }
 
 type CellResult struct {
+	Achieved                 float64        `json:"startedPerSec"`
+	ConnectionWait           string         `json:"connectionWait"`
+	QueuePressure            bool           `json:"queuePressure"`
 	Mode                     string         `json:"mode"`
 	Status                   string         `json:"status"` // "pass" | "invalid" | "fail"
 	ErrorReason              string         `json:"errorReason,omitempty"`
@@ -130,15 +133,19 @@ type CellResult struct {
 }
 
 type MicroResult struct {
-	Name       string         `json:"name"`
-	Iterations int            `json:"iterations"`
-	WallMs     float64        `json:"wallMs"`
-	OpsPerSec  float64        `json:"opsPerSec"`
-	Latency    LatencySummary `json:"latencyUs"`
-	Note       string         `json:"note"`
+	Failures   int             `json:"failures"`
+	Status     string          `json:"status"`
+	Name       string          `json:"name"`
+	Iterations int             `json:"iterations"`
+	WallMs     float64         `json:"wallMs"`
+	OpsPerSec  *float64        `json:"opsPerSec"`
+	Latency    *LatencySummary `json:"latencyUs"`
+	Note       string          `json:"note"`
 }
 
 type FullPlanSummary struct {
+	Primary               int     `json:"primary"`
+	Anchors               int     `json:"anchors"`
 	Cells                 int     `json:"cells"`
 	SecondsPerCell        int     `json:"secondsPerCell"`
 	TotalEstimatedSeconds int     `json:"totalEstimatedSeconds"`
@@ -148,7 +155,7 @@ type FullPlanSummary struct {
 
 type Report struct {
 	Schema      string          `json:"schema"`
-	Mode        string          `json:"mode"` // "smoke" | "plan" | "full"
+	Mode        string          `json:"mode"`   // "smoke" | "plan" | "full"
 	Status      string          `json:"status"` // "pass" | "invalid" | "fail"
 	ExitCode    int             `json:"exitCode"`
 	HarnessKind string          `json:"harnessKind"`
@@ -189,16 +196,51 @@ func ModeLayers(mode string) LayerProfile {
 	}
 }
 
+func fullSchedule() []CellSpec {
+	var specs []CellSpec
+	for _, payload := range FullPayloads {
+		for _, clients := range FullClients {
+			for _, rate := range FullRates {
+				for r := 1; r <= FullRepeats; r++ {
+					order := Modes
+					if r%2 == 0 {
+						order = slices.Clone(Modes)
+						slices.Reverse(order)
+					}
+					for _, m := range order {
+						specs = append(specs, CellSpec{
+							Mode: m, PayloadB: payload, Clients: clients, RateOpsSec: rate, Repeat: r,
+							Warmup: FullWarmupSec * time.Second, Measure: FullMeasureSec * time.Second,
+						})
+					}
+				}
+				specs = append(specs, CellSpec{
+					Mode: "direct_fixture", PayloadB: payload, Clients: clients, RateOpsSec: rate, Repeat: FullRepeats, Anchor: true,
+					Warmup: FullWarmupSec * time.Second, Measure: FullMeasureSec * time.Second,
+				})
+			}
+		}
+	}
+	return specs
+}
+
 func PlanFullMatrix() FullPlanSummary {
-	cells := len(Modes) * len(FullPayloads) * len(FullClients) * len(FullRates) * FullRepeats
+	plan := fullSchedule()
+	cells := len(plan)
+	anchors := 0
+	for _, sp := range plan {
+		if sp.Anchor {
+			anchors++
+		}
+	}
 	secPer := FullWarmupSec + FullMeasureSec
 	total := cells * secPer
 	return FullPlanSummary{
-		Cells:                 cells,
+		Primary: cells - anchors, Anchors: anchors, Cells: cells,
 		SecondsPerCell:        secPer,
 		TotalEstimatedSeconds: total,
 		TotalEstimatedHours:   math.Round((float64(total)/3600.0)*100) / 100,
-		Formula:               fmt.Sprintf("%d modes x %d payloads x %d clients x %d rates x %d repeats x (%ds warmup + %ds measure)", len(Modes), len(FullPayloads), len(FullClients), len(FullRates), FullRepeats, FullWarmupSec, FullMeasureSec),
+		Formula:               fmt.Sprintf("%d modes x %d payloads x %d clients x %d rates x %d repeats + 18 anchors, each (%ds warmup + %ds measure)", len(Modes), len(FullPayloads), len(FullClients), len(FullRates), FullRepeats, FullWarmupSec, FullMeasureSec),
 	}
 }
 
@@ -264,6 +306,9 @@ type timingSample struct {
 }
 
 func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
+	if spec.Measure <= 0 || spec.Warmup < 0 || spec.RateOpsSec > 1e9 || spec.PayloadB <= 0 || (!slices.Contains(Modes, spec.Mode) && spec.Mode != "noop_driver") {
+		return CellResult{Status: "invalid", ErrorReason: "invalid_spec"}
+	}
 	if spec.QueueCap <= 0 {
 		spec.QueueCap = max(spec.Clients*4, 64)
 	}
@@ -426,7 +471,12 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 		var wid int64
 		for time.Now().Before(wEnd) {
 			wid--
-			_, _, _, _, _ = execOne(wid, time.Now(), false)
+			if _, ok, _, _, _ := execOne(wid, time.Now(), false); !ok {
+				if jf != nil {
+					_ = jf.Close()
+				}
+				return CellResult{Status: "invalid", ErrorReason: "warmup"}
+			}
 		}
 	}
 
@@ -472,7 +522,7 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 	deadline := wallStart.Add(spec.Measure)
 	nextAt := wallStart
 	var seq int64
-	for !nextAt.After(deadline) {
+	for nextAt.Before(deadline) {
 		now := time.Now()
 		if sleep := nextAt.Sub(now); sleep > 0 {
 			time.Sleep(sleep)
@@ -493,6 +543,9 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 		}
 		nextAt = nextAt.Add(interval)
 	}
+	if wait := time.Until(deadline); wait > 0 {
+		time.Sleep(wait)
+	}
 	close(jobs)
 	wg.Wait()
 	wallSec := time.Since(wallStart).Seconds()
@@ -512,6 +565,9 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 	status := "pass"
 	errReason := ""
 	switch {
+	case offered.Load() != started.Load()+dropped.Load()+missed.Load() || started.Load() != completed.Load()+timeouts.Load()+bizReject.Load()+transErr.Load() || len(samples) == 0 || int64(len(samples)) != completed.Load():
+		status = "invalid"
+		errReason = "missing_samples_or_accounting"
 	case journalOpenEr != nil:
 		status = "invalid"
 		errReason = "journal_open_failed"
@@ -549,7 +605,7 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 	cpuDiff := math.Max(0, cpu1-cpu0)
 
 	return CellResult{
-		Mode: spec.Mode, Status: status, ErrorReason: errReason, DurabilityTier: durTier,
+		Achieved: float64(started.Load()) / wallSec, ConnectionWait: "N/A (in process)", QueuePressure: dropped.Load()+timeouts.Load()+missed.Load() > 0, Mode: spec.Mode, Status: status, ErrorReason: errReason, DurabilityTier: durTier,
 		PayloadB: spec.PayloadB, Clients: spec.Clients, RateOpsSec: spec.RateOpsSec,
 		Repeat: spec.Repeat, Cold: spec.Cold, Anchor: spec.Anchor,
 		WarmupMs: spec.Warmup.Milliseconds(), MeasureMs: spec.Measure.Milliseconds(), QueueCap: spec.QueueCap,
@@ -588,35 +644,47 @@ func runMicros(pol *policy.Policy, tmpDir string) []MicroResult {
 	}
 	polWall := time.Since(tStart).Seconds()
 
-	jTimes := make([]float64, 0, 200)
-	jf, err := os.CreateTemp(tmpDir, "micro-journal-*.jsonl")
-	var jWall float64
+	jf, err := os.CreateTemp(tmpDir, "micro-journal-*")
+	return []MicroResult{micro("policy_eval", polTimes, iters, polWall, "In-memory lookup"), durable(jf, err)}
+}
+
+type journal interface {
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
+}
+
+func durable(jf journal, err error) MicroResult {
+	var samples []float64
+	start := time.Now()
 	if err == nil {
-		line := []byte(`{"op":1,"ev":"claim.committed","ticket":"T-42"}` + "\n")
-		jStart := time.Now()
+		line := []byte("{\"op\":1,\"ev\":\"claim.committed\"}\n")
 		for range 200 {
-			t0 := time.Now()
-			_, _ = jf.Write(line)
-			_ = jf.Sync()
-			jTimes = append(jTimes, float64(time.Since(t0).Nanoseconds())/1e3)
+			t := time.Now()
+			if n, e := jf.Write(line); e != nil || n != len(line) || jf.Sync() != nil {
+				break
+			}
+			samples = append(samples, float64(time.Since(t).Nanoseconds())/1000)
 		}
-		jWall = time.Since(jStart).Seconds()
-		_ = jf.Close()
+		if jf.Close() != nil {
+			samples = nil
+		}
 	}
-	return []MicroResult{
-		{
-			Name: "policy_eval", Iterations: iters, WallMs: math.Round(polWall*100000) / 100,
-			OpsPerSec: math.Round(float64(iters)/math.Max(polWall, 1e-9)*100) / 100,
-			Latency:   summarizeUs(polTimes),
-			Note:      "Standalone in-memory default policy lookup",
-		},
-		{
-			Name: "journal_append_fsync", Iterations: len(jTimes), WallMs: math.Round(jWall*100000) / 100,
-			OpsPerSec: math.Round(float64(len(jTimes))/math.Max(jWall, 1e-9)*100) / 100,
-			Latency:   summarizeUs(jTimes),
-			Note:      "Sequential JSONL append + fsync on local filesystem (NOT PostgreSQL WAL)",
-		},
+	return micro("journal_append_fsync", samples, 200, time.Since(start).Seconds(), "Local JSONL + fsync only")
+}
+
+func micro(name string, samples []float64, want int, seconds float64, note string) MicroResult {
+	m := MicroResult{Name: name, Note: note, Status: "invalid", Iterations: len(samples), WallMs: seconds * 1000, Failures: 1}
+	if seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) || len(samples) == 0 || len(samples) != want {
+		return m
 	}
+	rate := float64(len(samples)) / seconds
+	lat := summarizeUs(samples)
+	m.Status = "pass"
+	m.Failures = 0
+	m.Latency = &lat
+	m.OpsPerSec = &rate
+	return m
 }
 
 func Run(opts Options) (Report, error) {
@@ -656,7 +724,7 @@ func Run(opts Options) (Report, error) {
 			"Do NOT subtract two p95 latencies to estimate single-layer cost.",
 			"Any p99 with samples < 10000 is explicitly labeled descriptive.",
 		},
-		Disclaimer: "Smoke mode measures an in-process synthetic fixture (NOT real PostgreSQL 17 WAL/network or the 5.6h full Cartesian grid). Do not compare CI latency with local hardware speed.",
+		Disclaimer: "Smoke mode measures an in-process synthetic fixture (NOT real PostgreSQL 17 WAL/network or the 6h full Cartesian grid). Do not compare CI latency with local hardware speed.",
 	}
 	if opts.Mode == "plan" {
 		return rep, nil
@@ -700,30 +768,22 @@ func Run(opts Options) (Report, error) {
 		specs = append(specs, CellSpec{Mode: "full_verification", PayloadB: 512, Clients: clients, RateOpsSec: rate, Repeat: 1, Warmup: warm, Measure: meas})
 		specs = append(specs, CellSpec{Mode: "direct_fixture", PayloadB: 256, Clients: clients, RateOpsSec: rate, Repeat: 2, Anchor: true, Warmup: warm, Measure: meas})
 	} else {
-		// Full 8.5 matrix (explicit opt-in; ~5.63 hours wall time) with interleaved mode order + anchor repeat.
-		for _, payload := range FullPayloads {
-			for _, clients := range FullClients {
-				for _, rate := range FullRates {
-					for r := 1; r <= FullRepeats; r++ {
-						order := Modes
-						if r%2 == 0 {
-							order = slices.Clone(Modes)
-							slices.Reverse(order)
-						}
-						for _, m := range order {
-							specs = append(specs, CellSpec{
-								Mode: m, PayloadB: payload, Clients: clients, RateOpsSec: rate, Repeat: r,
-								Warmup: FullWarmupSec * time.Second, Measure: FullMeasureSec * time.Second,
-							})
-						}
+		specs = fullSchedule()
+		if opts.Mode == "reduced" {
+			specs = nil
+			for _, rate := range []int{50, 500} {
+				for r := 1; r <= 2; r++ {
+					order := slices.Clone(Modes)
+					if r == 2 {
+						slices.Reverse(order)
 					}
-					specs = append(specs, CellSpec{
-						Mode: "direct_fixture", PayloadB: payload, Clients: clients, RateOpsSec: rate, Repeat: FullRepeats, Anchor: true,
-						Warmup: FullWarmupSec * time.Second, Measure: FullMeasureSec * time.Second,
-					})
+					for _, mode := range order {
+						specs = append(specs, CellSpec{Mode: mode, Clients: 8, PayloadB: 256, RateOpsSec: rate, Repeat: r, Warmup: 100 * time.Millisecond, Measure: time.Second})
+					}
 				}
 			}
 		}
+
 	}
 
 	for i, sp := range specs {
@@ -739,6 +799,18 @@ func Run(opts Options) (Report, error) {
 		rep.Cells = append(rep.Cells, c)
 	}
 	rep.Micro = runMicros(pol, tmpDir)
+	for _, m := range rep.Micro {
+		if m.Status != "pass" {
+			rep.Status = "invalid"
+			rep.ExitCode = 2
+		}
+	}
+	for i := range rep.Cells {
+		rep.Cells[i].ReproCommand = "bin/ww perf --mode " + opts.Mode
+		if opts.Mode == "full" {
+			rep.Cells[i].ReproCommand += " --confirm-long"
+		}
+	}
 	return rep, nil
 }
 
@@ -746,21 +818,25 @@ func WriteReport(outDir string, rep Report) error {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
+	for _, name := range []string{"report.json", "cells.csv", "summary.md", "micro.csv"} {
+		if err := os.Remove(filepath.Join(outDir, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if rep.Mode != "plan" && (len(rep.Micro) != 2 || len(rep.Cells) != map[string]int{"smoke": 14, "reduced": 20, "full": len(fullSchedule())}[rep.Mode]) {
+		return fmt.Errorf("incomplete report")
+	}
 	jb, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		return err
 	}
 	jb = append(jb, '\n')
-	if err := os.WriteFile(filepath.Join(outDir, "report.json"), jb, 0o644); err != nil {
-		return err
-	}
-
 	var csvBuf bytes.Buffer
 	w := csv.NewWriter(&csvBuf)
-	_ = w.Write([]string{"mode", "payload_b", "clients", "rate_ops_s", "repeat", "cold", "anchor", "offered", "started", "completed", "missed", "dropped", "biz_rejects", "transport_errors", "success_ops_s", "durable_ev_s", "total_p50_us", "total_p95_us", "total_p99_us", "confidence", "cpu_cores"})
+	_ = w.Write([]string{"status", "mode", "payload_b", "clients", "rate_ops_s", "repeat", "cold", "anchor", "offered", "started", "completed", "missed", "dropped", "biz_rejects", "transport_errors", "success_ops_s", "durable_ev_s", "total_p50_us", "total_p95_us", "total_p99_us", "confidence", "cpu_cores"})
 	for _, c := range rep.Cells {
 		_ = w.Write([]string{
-			c.Mode, fmt.Sprintf("%d", c.PayloadB), fmt.Sprintf("%d", c.Clients), fmt.Sprintf("%d", c.RateOpsSec),
+			rep.Status, c.Mode, fmt.Sprintf("%d", c.PayloadB), fmt.Sprintf("%d", c.Clients), fmt.Sprintf("%d", c.RateOpsSec),
 			fmt.Sprintf("%d", c.Repeat), fmt.Sprintf("%v", c.Cold), fmt.Sprintf("%v", c.Anchor),
 			fmt.Sprintf("%d", c.Offered), fmt.Sprintf("%d", c.Started), fmt.Sprintf("%d", c.Completed),
 			fmt.Sprintf("%d", c.MissedArrivals), fmt.Sprintf("%d", c.DroppedOrRejected),
@@ -775,7 +851,9 @@ func WriteReport(outDir string, rep Report) error {
 		return err
 	}
 
-	var md strings.Builder
+	var md, mc strings.Builder
+	fmt.Fprintln(&mc, "status,name,successes,failures,ops_per_s")
+	fmt.Fprintf(&md, "Status %s (exit %d)\n\n", rep.Status, rep.ExitCode)
 	md.WriteString("## WriteWitness WW-23 Latency & Saturation Benchmark\n\n")
 	fmt.Fprintf(&md, "- **Mode:** `%s` · **Harness:** `%s` · **Env:** `%s/%s`, `%d` CPUs, `%s`, SHA `%s` (dirty=%v)\n",
 		rep.Mode, rep.HarnessKind, rep.Env.OS, rep.Env.Arch, rep.Env.NumCPU, rep.Env.GoVersion, rep.Env.SourceSHA, rep.Env.DirtyTree)
@@ -802,11 +880,23 @@ func WriteReport(outDir string, rep Report) error {
 	if len(rep.Micro) > 0 {
 		md.WriteString("### Standalone micro-benchmarks\n\n| Name | Iters | Ops/s | p50 µs | p95 µs | p99 µs (conf) | Note |\n|---|---:|---:|---:|---:|---|---|\n")
 		for _, m := range rep.Micro {
+			if m.Status != "pass" || m.OpsPerSec == nil || m.Latency == nil {
+				fmt.Fprintf(&md, "| %s | %d | N/A | N/A | N/A | N/A | invalid |\n", m.Name, m.Iterations)
+				fmt.Fprintf(&mc, "invalid,%s,%d,%d,N/A\n", m.Name, m.Iterations, m.Failures)
+				continue
+			}
+			fmt.Fprintf(&mc, "%s,%s,%d,%d,%.2f\n", m.Status, m.Name, m.Iterations, m.Failures, *m.OpsPerSec)
 			fmt.Fprintf(&md, "| %s | %d | %.2f | %.2f | %.2f | %.2f (`%s`) | %s |\n",
-				m.Name, m.Iterations, m.OpsPerSec, m.Latency.P50Us, m.Latency.P95Us, m.Latency.P99Us, m.Latency.Confidence, m.Note)
+				m.Name, m.Iterations, *m.OpsPerSec, m.Latency.P50Us, m.Latency.P95Us, m.Latency.P99Us, m.Latency.Confidence, m.Note)
 		}
 		md.WriteByte('\n')
 	}
 	md.WriteString(rep.Disclaimer + "\n")
-	return os.WriteFile(filepath.Join(outDir, "summary.md"), []byte(md.String()), 0o644)
+	if err := os.WriteFile(filepath.Join(outDir, "micro.csv"), []byte(mc.String()), 0644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "summary.md"), []byte(md.String()), 0644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(outDir, "report.json"), jb, 0644)
 }
