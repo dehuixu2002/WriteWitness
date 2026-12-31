@@ -57,6 +57,10 @@ func TestPerfSmokeAccountingAndDescriptiveLabels(t *testing.T) {
 	if err := perf.WriteReport(filepath.Join(t.TempDir(), "perf"), rep); err != nil {
 		t.Fatal(err)
 	}
+	rep.Cells[0].Offered++
+	if perf.WriteReport(t.TempDir(), rep) == nil {
+		t.Fatal("inconsistent offered count exported as pass")
+	}
 }
 
 func TestPerfUnwritableJournalFailsClosed(t *testing.T) {
@@ -73,6 +77,14 @@ func TestPerfUnwritableJournalFailsClosed(t *testing.T) {
 		if c.Status == "pass" || c.Completed != 0 || c.UnplannedTransportErrors == 0 {
 			t.Fatalf("mode %s MUST fail closed when journal cannot open: status=%q completed=%d errors=%d durable=%.2f reason=%q",
 				mode, c.Status, c.Completed, c.UnplannedTransportErrors, c.DurableEventsPerSec, c.ErrorReason)
+		}
+	}
+}
+
+func TestInvalidOptions(t *testing.T) {
+	for _, opts := range []perf.Options{{Mode: "typo"}, {Measure: -1}, {Clients: -1}} {
+		if _, err := perf.Run(opts); err == nil {
+			t.Fatal("invalid options accepted")
 		}
 	}
 }

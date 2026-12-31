@@ -306,7 +306,7 @@ type timingSample struct {
 }
 
 func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
-	if spec.Measure <= 0 || spec.Warmup < 0 || spec.RateOpsSec > 1e9 || spec.PayloadB <= 0 || (!slices.Contains(Modes, spec.Mode) && spec.Mode != "noop_driver") {
+	if pol == nil || spec.Measure <= 0 || spec.Warmup < 0 || spec.RateOpsSec > 1e9 || spec.PayloadB <= 0 || (!slices.Contains(Modes, spec.Mode) && spec.Mode != "noop_driver") {
 		return CellResult{Status: "invalid", ErrorReason: "invalid_spec"}
 	}
 	if spec.QueueCap <= 0 {
@@ -348,7 +348,7 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 
 	polRev := pol.Simulate().Revision
 	const reqTimeout = 2 * time.Second
-	execOne := func(id int64, enqueueAt time.Time, measureTarget bool) (timingSample, bool, bool, bool, bool) {
+	execOne := func(id int64, enqueueAt time.Time) (timingSample, bool, bool, bool, bool) {
 		// Returns: (sample, ok, transportErr, timedOut, journalErr)
 		start := time.Now()
 		ts := timingSample{queueUs: float64(start.Sub(enqueueAt).Nanoseconds()) / 1e3}
@@ -414,14 +414,18 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 			ts.commitUs = float64(time.Since(t1).Nanoseconds()) / 1e3
 		}
 		// Same verifiable target write executed across direct_fixture and all non-noop modes.
-		if measureTarget {
-			targetMu.Lock()
-			targetNotes[id] = body
-			targetMu.Unlock()
-		}
+		targetMu.Lock()
+		targetNotes[id] = body
+		targetMu.Unlock()
 		// Read-only closed verification pass.
 		if spec.Mode == "full_verification" {
 			t0 := time.Now()
+			targetMu.Lock()
+			observed, found := targetNotes[id]
+			targetMu.Unlock()
+			if !found {
+				return ts, false, true, false, false
+			}
 			in := verify.Input{
 				Schema:        verify.Schema,
 				Authorization: contract.Approval,
@@ -432,7 +436,7 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 					RecordCount: 1, Missing: []string{},
 					Changes: []verify.Change{{
 						ID: "c1", Operation: "demo-op", Kind: "note.created",
-						NoteID: fmt.Sprintf("n%d", id), Ticket: "T-42", Body: body, Visibility: "internal",
+						NoteID: fmt.Sprintf("n%d", id), Ticket: "T-42", Body: observed, Visibility: "internal",
 					}},
 				},
 			}
@@ -471,7 +475,7 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 		var wid int64
 		for time.Now().Before(wEnd) {
 			wid--
-			if _, ok, _, _, _ := execOne(wid, time.Now(), false); !ok {
+			if _, ok, _, _, _ := execOne(wid, time.Now()); !ok {
 				if jf != nil {
 					_ = jf.Close()
 				}
@@ -480,6 +484,9 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 		}
 	}
 
+	// Discard warmup state before starting workers.
+	clear(targetNotes)
+	clear(claimed)
 	// Measured fixed-arrival phase (open-loop, bounded queue).
 	var (
 		offered, started, completed, dropped, missed, bizReject, transErr, timeouts, jErrs, durableEv atomic.Int64
@@ -495,7 +502,7 @@ func RunCell(spec CellSpec, pol *policy.Policy, journalPath string) CellResult {
 			defer wg.Done()
 			for j := range jobs {
 				started.Add(1)
-				ts, ok, tErr, timedOut, jErr := execOne(j.id, j.enqueuedAt, true)
+				ts, ok, tErr, timedOut, jErr := execOne(j.id, j.enqueuedAt)
 				if jErr {
 					jErrs.Add(1)
 				}
@@ -691,6 +698,9 @@ func Run(opts Options) (Report, error) {
 	if opts.Mode == "" {
 		opts.Mode = "smoke"
 	}
+	if !slices.Contains([]string{"smoke", "plan", "reduced", "full"}, opts.Mode) || opts.Measure < 0 || opts.Warmup < 0 || opts.Clients < 0 || opts.Rate < 0 {
+		return Report{}, fmt.Errorf("invalid benchmark options")
+	}
 	pol, err := policy.Default()
 	if err != nil {
 		return Report{}, err
@@ -825,6 +835,22 @@ func WriteReport(outDir string, rep Report) error {
 	}
 	if rep.Mode != "plan" && (len(rep.Micro) != 2 || len(rep.Cells) != map[string]int{"smoke": 14, "reduced": 20, "full": len(fullSchedule())}[rep.Mode]) {
 		return fmt.Errorf("incomplete report")
+	}
+	if rep.Status == "pass" {
+		for _, c := range rep.Cells {
+			if c.Status != "pass" || c.Completed <= 0 || c.Completed != int64(c.TotalLatency.Samples) ||
+				c.Offered != c.Started+c.DroppedOrRejected+c.MissedArrivals ||
+				c.Started != c.Completed+c.Timeouts+c.BusinessRejects+c.UnplannedTransportErrors ||
+				c.JournalErrors != 0 || (c.Mode == "noop_driver" && c.TargetEffects != 0) ||
+				(c.Mode != "noop_driver" && c.TargetEffects != c.Completed) {
+				return fmt.Errorf("invalid cell accounting")
+			}
+		}
+		for _, m := range rep.Micro {
+			if m.Status != "pass" || m.Failures != 0 || m.Iterations <= 0 || m.Latency == nil || m.Latency.Samples != m.Iterations || m.OpsPerSec == nil || *m.OpsPerSec <= 0 {
+				return fmt.Errorf("invalid microbenchmark accounting")
+			}
+		}
 	}
 	jb, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
