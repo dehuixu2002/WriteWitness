@@ -10,6 +10,7 @@
 //
 // Pass --keep-second to leave the second launch running for manual/Chromium inspection.
 
+import { randomBytes } from "node:crypto"
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import fs from "node:fs"
@@ -121,7 +122,7 @@ async function waitForLiveSettled(base) {
 
 async function main() {
   const runTag = (process.env.WW_DEMO_RUN_ID || "").replace(/[^a-z0-9]/gi, "").toLowerCase().slice(-8)
-  const suffix = (runTag ? `${runTag}-` : "") + Math.random().toString(16).slice(2, 6)
+  const suffix = (runTag ? `${runTag}-` : "") + randomBytes(6).toString("hex")
   const projA = `ww-demo-sa-${suffix}`
   const projB = `ww-demo-sb-${suffix}`
   const projConflict = `ww-demo-cf-${suffix}`
@@ -186,8 +187,8 @@ async function main() {
 
     // 3. Fresh launch #1.
     const t0 = Date.now()
-    runLauncher("up", projA, portA)
     startedA = true
+    runLauncher("up", projA, portA)
     const coldMsA = Date.now() - t0
     const baseA = `http://127.0.0.1:${portA}`
 
@@ -424,8 +425,8 @@ async function main() {
 
     // 5. Fresh launch #2.
     const t2 = Date.now()
-    runLauncher("up", projB, portB)
     startedB = true
+    runLauncher("up", projB, portB)
     const coldMsB = Date.now() - t2
     const baseB = `http://127.0.0.1:${portB}`
     const statusB = JSON.parse((await fetchText(baseB, "/demo/status")).text)
@@ -442,9 +443,15 @@ async function main() {
     recordCheck("freshLaunch2", true, { replayCount: 5, distinctUUIDs: true })
     console.log(`PASS: fresh launch #2 (${coldMsB}ms) distinct UUIDs, 5/5 case replay`)
 
+    // Free the second database before testing partial startup on space-constrained engines.
+    if (!keepSecond) {
+      runLauncher("reset", projB, portB)
+      startedB=false
+    }
+
     // 6. Partial-init recovery barrier: case exists in DB without ww18-live-approval => fail closed cleanly.
-    const ptUp = runLauncher("up", projPartial, portPartial)
     startedPartial = true
+    const ptUp = runLauncher("up", projPartial, portPartial)
     assert.equal(ptUp.status, 0)
     // Remove only ww18-live-approval's parent row? Wait: simulate partial init directly by
     // launching postgres only on a fresh project would duplicate init; instead remove ww18-live-approval
@@ -482,9 +489,6 @@ async function main() {
 
     if (keepSecond) {
       console.log(`KEPT_FOR_BROWSER project=${projB} port=${portB} url=${baseB} run=ww18-live-approval op=${statusB.live.operation}`)
-    } else {
-      runLauncher("reset", projB, portB)
-      startedB = false
     }
   } finally {
     process.removeListener("SIGINT", onSignal)

@@ -923,6 +923,10 @@ var demoOverviewTmpl = template.Must(template.New("demo").Parse(`<!doctype html>
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e6ece9; vertical-align: top; }
   th { background: #eef3f1; font-weight: 600; }
   code { background: #edf1ef; padding: 1px 4px; border-radius: 4px; font-size: 0.88em; }
+  body { overflow-wrap: anywhere; }
+  a:focus-visible, [tabindex]:focus-visible { outline: 3px solid #006958; outline-offset: 3px; }
+  .table-scroll { overflow-x: auto; padding-bottom: 6px; }
+  table { min-width: 640px; }
   .muted { color: #4f6159; font-size: 0.9rem; }
 </style>
 </head>
@@ -950,6 +954,7 @@ var demoOverviewTmpl = template.Must(template.New("demo").Parse(`<!doctype html>
   </div>
 
   <h2>Live approval operation (<code>{{.Live.Run}}</code>)</h2>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Live operation evidence">
   <table>
     <thead><tr><th>Operation</th><th>State</th><th>Version</th><th>Verdict / Reason</th><th>Calls / Effects</th><th>Export</th></tr></thead>
     <tbody>
@@ -963,9 +968,12 @@ var demoOverviewTmpl = template.Must(template.New("demo").Parse(`<!doctype html>
       </tr>
     </tbody>
   </table>
+  </div>
   <p class="muted">{{.TokenFilesHint}}{{if .Live.ResumedNote}} {{.Live.ResumedNote}}{{end}}</p>
 
   <h2>Scripted reference cases (seeded on fresh volume)</h2>
+  <p>Compare <strong>dropped</strong> with <strong>before</strong>. A lost reply still permits confirmation when a closed read proves the exact change. Missing observation leaves the result UNKNOWN. Do not resend a claimed operation.</p>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Scripted case evidence">
   <table>
     <thead><tr><th>Case</th><th>Run</th><th>Reply</th><th>Verdict / Reason</th><th>Calls / Effects</th><th>Export</th></tr></thead>
     <tbody>
@@ -981,6 +989,7 @@ var demoOverviewTmpl = template.Must(template.New("demo").Parse(`<!doctype html>
       {{end}}
     </tbody>
   </table>
+  </div>
 
   <h2>Embedded offline timeline deep links</h2>
   <ul>
@@ -990,6 +999,7 @@ var demoOverviewTmpl = template.Must(template.New("demo").Parse(`<!doctype html>
   </ul>
 
   <h2>Blinded verifier mutation suite (<code>ww mutate</code>)</h2>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Mutation results">
   <table>
     <thead><tr><th>Status</th><th>Cases</th><th>Reference</th><th>Killed controls</th><th>id-only</th><th>always-unknown</th><th>JSON</th></tr></thead>
     <tbody>
@@ -1004,6 +1014,7 @@ var demoOverviewTmpl = template.Must(template.New("demo").Parse(`<!doctype html>
       </tr>
     </tbody>
   </table>
+  </div>
   <p class="muted">Live status JSON: <a href="/demo/status">/demo/status</a>. Refresh this page after approving in the Operator Console to view the dispatched readback verdict and download <code>live-approval.json</code>.</p>
 </body>
 </html>

@@ -110,3 +110,5 @@ node scripts/demo-lab-smoke.mjs
 Runs port-conflict refusal, foreign-volume reset refusal, fresh launch #1 (live approval, stale `412`, `6/6` `bin/ww replay`, CSP and token-leak checks), retained-volume restart (`mode: resumed`, zero duplicate seeds/resends), and fresh launch #2 on isolated temporary project names and ports.
 
 Retained pending or approved work is quarantined on restart. Follow the [restore procedure](failures.md) before starting another project.
+
+The [release rehearsal](release-review.md) covers keyboard navigation, evidence interpretation and the narrow-screen regression.

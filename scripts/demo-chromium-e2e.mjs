@@ -4,6 +4,7 @@
 // existing user browser profile or DevToolsActivePort). Zero screenshots, videos, or traces are saved
 // so enrollment tokens cannot leak into artifacts. Zero extra npm dependencies (uses Node native WebSocket CDP).
 
+import { randomBytes } from "node:crypto"
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
@@ -210,7 +211,7 @@ async function main() {
   }
 
   const runTag = (process.env.WW_DEMO_RUN_ID || "").replace(/[^a-z0-9]/gi, "").toLowerCase().slice(-8)
-  const suffix = (runTag ? `${runTag}-` : "") + Math.random().toString(16).slice(2, 6)
+  const suffix = (runTag ? `${runTag}-` : "") + randomBytes(6).toString("hex")
   const project = `ww-demo-cr-${suffix}`
   const port = await getFreePort()
   const base = `http://127.0.0.1:${port}`
@@ -252,8 +253,8 @@ async function main() {
 
   try {
     const tSetup = Date.now()
-    runLauncher("up")
     startedDemo = true
+    runLauncher("up")
     result.timingsMs.setup = Date.now() - tSetup
 
     const stateDir = path.join(root, ".local", "demo-lab", project, "state")
@@ -307,6 +308,11 @@ async function main() {
     assert.equal(opHref, "/operator.html#run=ww18-live-approval")
     const opID = await evalJS(cdp, sessA, "document.querySelector('table code')?.textContent?.trim()")
     assert.match(opID || "", /^[0-9a-f-]{36}$/)
+    await cdp.send("Emulation.setDeviceMetricsOverride", {width:360,height:800,deviceScaleFactor:1,mobile:true},sessA)
+    const overhang = await evalJS(cdp,sessA,"document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    console.log("Overview overflow at 360px =",overhang)
+    await cdp.send("Emulation.clearDeviceMetricsOverride",{},sessA)
+    assert.equal(overhang,0)
     result.checks.overviewHub = true
 
     // 2. Context A opens prefilled operator console and enrolls.
@@ -341,15 +347,40 @@ async function main() {
     await waitForExpr(cdp, sessB, "!document.body.innerText.includes('PENDING') && (document.body.innerText.includes('APPROVED') || document.body.innerText.includes('CONFIRMED'))", "B refreshed after 412")
     result.checks.contextBStale412Refreshed = true
 
-    // 6. Reload overview hub -> live operation confirmed once (1 / 1).
+    // Wait for this operation. Reference rows can also contain CONFIRMED 1/1.
+    const deadline=Date.now()+15000
+    while (true) {
+      const live=(await (await fetch(`${base}/demo/status`,{signal: AbortSignal.timeout(3000)})).json()).live
+      assert.equal(live.operation,opID)
+      if (live.verdict==="CONFIRMED") break
+      assert.ok(Date.now()<deadline,"live confirmation timed out")
+      await new Promise(resolve=>setTimeout(resolve,100))
+    }
     await cdp.send("Page.navigate", { url: `${base}/` }, sessA)
-    await waitForExpr(cdp, sessA, "document.body.innerText.includes('CONFIRMED') && document.body.innerText.includes('exact_change') && document.body.innerText.includes('1 / 1')", "overview CONFIRMED 1/1")
+    await waitForExpr(cdp, sessA, `(() => {
+      const row=document.querySelector("table tbody tr")?.innerText || ""
+      return row.includes("${opID}") && row.includes("CONFIRMED") && row.includes("exact_change") && row.includes("1 / 1")
+    })()`, "live operation CONFIRMED 1/1")
     // Download the export via Node (overview hub enforces CSP connect-src 'none', so page JS cannot fetch).
     const expRes = await fetch(`${base}/demo/exports/live-approval.json`, { headers: { Connection: "close" } })
     assert.equal(expRes.status, 200)
     const exportJSON = await expRes.text()
     assert.ok(exportJSON && exportJSON.includes(opID))
     assert.ok(!exportJSON.includes(tokA) && !exportJSON.includes(tokB))
+    const lost = await fetch(`${base}/demo/exports/dropped.json`)
+    assert.equal(lost.status,200)
+    const lostReplay = JSON.parse(execFileSync(path.join(root,"bin","ww"),["replay"],{input:await lost.text(),encoding:"utf8"}))
+    assert.equal(lostReplay.operations.length,1)
+    assert.equal(lostReplay.operations[0].state,"CONFIRMED")
+    assert.equal(lostReplay.operations[0].reason,"exact_change")
+    const status = await (await fetch(`${base}/demo/status`)).json()
+    const dropped = status.cases.find(c=>c.name==="dropped")
+    assert.equal(dropped.calls,1)
+    assert.equal(dropped.effects,1)
+    assert.equal(status.live.operation,opID)
+    assert.equal(status.live.verdict,"CONFIRMED")
+    assert.equal(status.live.calls,1)
+    assert.equal(status.live.effects,1)
     result.checks.liveConfirmedAndExported = true
 
     // 7. Navigate to offline /timeline.html, assert zero /api/v1/ or external requests, import live JSON, check seq 6 & keyboard nav.

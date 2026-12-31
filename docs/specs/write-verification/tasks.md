@@ -239,7 +239,7 @@ See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-s
   - P0 · 5 h · Requires WW-18, WW-19, WW-27
   - _Requirements: 10.3, 10.4_
 
-- [ ] 29. WW-29 · Conduct release review and feedback
+- [x] 29. WW-29 · Conduct release review and feedback
   - Rehearse with a peer where available. Log what was observed, prioritize one concrete change and retest the task.
   - Acceptance — A decision record distinguishes real feedback, self-review and unanswered questions.
   - Test — Repeat the same task before and after the change. Keep anonymized timing only with consent. No invented user counts.
