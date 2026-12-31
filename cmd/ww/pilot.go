@@ -35,7 +35,7 @@ func runPilot(args []string, out io.Writer) error {
 		if os.Getenv("WW_LOCAL_MODEL") != "" {
 			opts.Adapter, err = pilot.Local(os.Getenv("WW_LOCAL_MODEL"), os.Getenv("WW_LOCAL_DIGEST"))
 			if err == nil {
-				opts.Budget, err = pilot.PilotLedger(true)
+				opts.Budget, err = pilot.PilotLedger(opts.Adapter)
 			}
 		}
 	case pilot.SourceReplay:
@@ -46,7 +46,7 @@ func runPilot(args []string, out io.Writer) error {
 		defer f.Close()
 		opts.Adapter, err = pilot.Replay(f)
 	case pilot.SourceScripted:
-		opts.Budget, err = pilot.PilotLedger(false)
+		opts.Budget, err = pilot.PilotLedger(nil)
 	}
 	if err != nil {
 		return exitError{code: 2, msg: "invalid pilot configuration"}

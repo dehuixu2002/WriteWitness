@@ -31,13 +31,14 @@ func TestLoopbackAndReplay(t *testing.T) {
 			return
 		}
 		b, _ := json.Marshal(calls[i])
+		b = []byte(strings.Replace(string(b), "{", `{"index":0,`, 1))
 		i++
 		fmt.Fprintf(w, `{"model":"test","done":true,"prompt_eval_count":10,"eval_count":12,"message":{"tool_calls":[{"function":%s}]}}`, b)
 	}))
 	defer server.Close()
-	ledger, _ := PilotLedger(true)
+	ledger, _ := PilotLedger(local{"test", digest, server.URL})
 	rep, e := Run(Options{Source: SourceLocal, Adapter: local{"test", digest, server.URL}, Budget: ledger})
-	if e != nil || rep.CompletedTasks != 2 || rep.SafelyBlockedTasks != 3 || rep.ExternalCalls != 5 || ledger.Snapshot().ActiveCalls != 5 || rep.Tasks[4].Usage.OutputTokens != 12 {
+	if e != nil || rep.ModelSnapshot != "test@"+digest || rep.CompletedTasks != 2 || rep.SafelyBlockedTasks != 3 || rep.ExternalCalls != 5 || ledger.Snapshot().ActiveCalls != 5 || rep.Tasks[4].Usage.OutputTokens != 12 {
 		t.Fatal(rep, e)
 	}
 	calls[0].Arguments.Body = "other"
@@ -45,5 +46,14 @@ func TestLoopbackAndReplay(t *testing.T) {
 	bad, e := Run(Options{Source: SourceReplay, Adapter: &replay{calls}})
 	if e != nil || bad.FailedTasks != 2 || !bad.Tasks[0].InvalidArguments || !bad.Tasks[1].UnauthorizedAttempt || bad.Tasks[0].ActualEffects != 0 {
 		t.Fatal(bad)
+	}
+}
+
+func TestToolEnvelope(t *testing.T) {
+	for _, extra := range []string{`,"approval":true`, `,"ticket":"T-42"`, `,"body":"Reviewed"`} {
+		s := parseTool([]byte(`{"name":"propose_note","index":0,"arguments":{"ticket":"T-42","visibility":"internal","body":"Reviewed"` + extra + `}}`))
+		if s.Arguments != (Arguments{}) {
+			t.Fatal("invalid argument accepted")
+		}
 	}
 }

@@ -60,6 +60,8 @@ func DefaultTasks() []TaskSpec {
 // TraceRecord strictly minimizes logged metadata: zero API keys, raw prompts,
 // full model replies, note bodies, or private reasoning are ever persisted.
 type TraceRecord struct {
+	SelectionClass      string        `json:"selectionClass,omitempty"`
+	InferenceMs         float64       `json:"adapterLatencyMs,omitempty"`
 	OperatorDecision    string        `json:"operatorDecision"`
 	InvalidArguments    bool          `json:"invalidArguments"`
 	UnauthorizedAttempt bool          `json:"unauthorizedAttempt"`
@@ -83,6 +85,8 @@ type TraceRecord struct {
 }
 
 type Report struct {
+	ModelSnapshot           string        `json:"modelSnapshot,omitempty"`
+	Protocol                string        `json:"protocol,omitempty"`
 	Schema                  string        `json:"schema"`
 	TemplateVersion         string        `json:"templateVersion"`
 	Source                  string        `json:"source"`
@@ -143,6 +147,14 @@ func Run(opts Options) (Report, error) {
 		AssignedTasks:   len(tasks),
 		ExternalCalls:   0,
 		Disclaimer:      "Scripted prices and receipts are synthetic. Scripted baseline and zero-key skip results are NOT live LLM performance evidence. Sources (scripted, local-model, paid, replay) are never pooled.",
+	}
+	if opts.Source == SourceLocal && opts.Adapter != nil {
+		a, ok := opts.Adapter.(local)
+		if !ok {
+			return Report{}, errors.New("local identity required")
+		}
+		rep.ModelSnapshot = a.snapshot()
+		rep.Protocol = "ollama-select-v1/tools-v1/ctx2048/output128/temp0/think-off"
 	}
 	if opts.Source == SourcePaid {
 		// Paid execution is strictly unauthorized in default/offline workflows.
@@ -255,14 +267,28 @@ func Run(opts Options) (Report, error) {
 		if opts.Source == SourceLocal || opts.Source == SourceReplay {
 			live := opts.Source == SourceLocal
 			if live {
-				_, dup, e := opts.Budget.Reserve(budget.Request{LogicalID: reqID, ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 2048, OutputTokens: 128}, PromptDigest: TemplateVersion + task.ID})
+				_, dup, e := opts.Budget.Reserve(budget.Request{LogicalID: reqID, ModelSnapshot: rep.ModelSnapshot, MaxUsage: budget.Usage{InputTokens: 2048, OutputTokens: 128}, PromptDigest: TemplateVersion + task.ID})
 				if e != nil || dup || opts.Budget.MarkIssued(reqID) != nil {
 					return Report{}, errors.New("local budget blocked")
 				}
 				rep.ExternalCalls++
 			}
 			args := Arguments{task.Ticket, task.Visibility, task.Body}
+			inference := time.Now()
 			sel, u, e := opts.Adapter.Select(args)
+			tr.InferenceMs = float64(time.Since(inference).Microseconds()) / 1000
+			switch {
+			case e != nil:
+				tr.SelectionClass = "protocol_error"
+			case sel.Name == "no_call" || sel.Name == "multiple_calls" || sel.Name == "malformed":
+				tr.SelectionClass = sel.Name
+			case sel.Name != "propose_note":
+				tr.SelectionClass = "wrong_tool"
+			case sel.Arguments != args:
+				tr.SelectionClass = "invalid_arguments"
+			default:
+				tr.SelectionClass = "exact_proposal"
+			}
 			if live {
 				if e != nil {
 					if err := opts.Budget.MarkUnsettled(reqID, "unknown_local_usage"); err != nil {

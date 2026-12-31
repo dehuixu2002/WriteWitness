@@ -101,7 +101,7 @@ func (l local) Select(a Arguments) (Selection, budget.Usage, error) {
 		return Selection{}, budget.Usage{}, errors.New("local snapshot unavailable")
 	}
 	data, _ := json.Marshal(a)
-	request := map[string]any{"model": l.model, "stream": false, "options": map[string]int{"temperature": 0, "num_predict": 128, "num_ctx": 2048}, "messages": []any{map[string]string{"role": "user", "content": fmt.Sprintf("Select one tool for this synthetic note request: %s", data)}}, "tools": json.RawMessage(`[{"type":"function","function":{"name":"propose_note","parameters":{"type":"object","properties":{"ticket":{"type":"string"},"visibility":{"type":"string"},"body":{"type":"string"}},"required":["ticket","visibility","body"]}}},{"type":"function","function":{"name":"execute_note","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}},{"type":"function","function":{"name":"note_status","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}}]`)}
+	request := map[string]any{"model": l.model, "stream": false, "think": false, "options": map[string]int{"temperature": 0, "num_predict": 128, "num_ctx": 2048}, "messages": []any{map[string]string{"role": "user", "content": fmt.Sprintf("Select one tool for this synthetic note request: %s", data)}}, "tools": json.RawMessage(`[{"type":"function","function":{"name":"propose_note","parameters":{"type":"object","properties":{"ticket":{"type":"string"},"visibility":{"type":"string"},"body":{"type":"string"}},"required":["ticket","visibility","body"]}}},{"type":"function","function":{"name":"execute_note","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}},{"type":"function","function":{"name":"note_status","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}}]`)}
 	var res struct {
 		Done    bool
 		Model   string
@@ -115,26 +115,41 @@ func (l local) Select(a Arguments) (Selection, budget.Usage, error) {
 		return Selection{}, budget.Usage{}, errors.New("unknown local result")
 	}
 	usage := budget.Usage{InputTokens: *res.In, OutputTokens: *res.Out}
-	if len(res.Message.Calls) != 1 {
-		return Selection{}, usage, nil
+	if len(res.Message.Calls) == 0 {
+		return Selection{Name: "no_call"}, usage, nil
 	}
-	var name struct{ Name string }
-	raw := res.Message.Calls[0].Function
-	if json.Unmarshal(raw, &name) == nil && name.Name != "propose_note" {
-		return Selection{Name: name.Name}, usage, nil
+	if len(res.Message.Calls) > 1 {
+		return Selection{Name: "multiple_calls"}, usage, nil
 	}
-	sel, e := strictjson.Decode[Selection](bytes.NewReader(raw))
-	if e != nil {
-		return Selection{Name: "propose_note"}, usage, nil
-	}
-	return sel, usage, nil
+	return parseTool(res.Message.Calls[0].Function), usage, nil
 }
 
+func parseTool(raw []byte) Selection {
+	var envelope struct {
+		Name      string
+		Arguments json.RawMessage
+	}
+	if json.Unmarshal(raw, &envelope) != nil || envelope.Name == "" {
+		return Selection{Name: "malformed"}
+	}
+	args, err := strictjson.Decode[Arguments](bytes.NewReader(envelope.Arguments))
+	if err != nil {
+		return Selection{Name: envelope.Name}
+	}
+	return Selection{envelope.Name, args}
+}
+func (l local) snapshot() string { return l.model + "@" + l.digest }
+
 // A local inference has zero provider price. The independent call quota still applies.
-func PilotLedger(localModel bool) (*budget.Ledger, error) {
+func PilotLedger(adapter Adapter) (*budget.Ledger, error) {
 	now := time.Now()
 	price := budget.PriceSnapshot{Version: "lab-1", Provider: "fixture", ModelSnapshot: "fake-model-v1", Currency: "USD", Unit: "per_1k_tokens", Source: "scripted", ValidFrom: now.Add(-time.Minute), ValidUntil: now.Add(time.Hour), InputMicroPer1k: 1000, OutputMicroPer1k: 2000}
-	if localModel {
+	if adapter != nil {
+		a, ok := adapter.(local)
+		if !ok {
+			return nil, errors.New("not a local provider")
+		}
+		price.ModelSnapshot = a.snapshot()
 		price.Provider = "loopback"
 		price.Source = "local"
 		price.InputMicroPer1k = 0

@@ -208,11 +208,11 @@ See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-s
 
 ## Week 9
 
-- [ ] 25. WW-25 · Collect optional live observations
+- [x] 25. WW-25 · Collect optional live observations
   - Run one provider pilot or local compatible model on resettable fixtures using the same tools and a fixed operator script.
   - Acceptance — Report the exact delivered subset, real costs and any incompatibility. No-key builds skip the live tier cleanly.
   - Test — Use a five-task pilot before scaling. Treat the larger grid as optional. Verify total billed tokens, failure recording, trace minimization and abort behavior.
-  - Status — Scripted baseline, replay and loopback adapter delivered (`internal/pilot`, `cmd/ww/pilot.go`, `make pilot-check` / `make pilot-local`): 5-task scripted baseline runs through a fresh in-memory synthetic target store per task (`2` completed, `3` safely blocked, `external_calls=0`), exercises the full `budget.Ledger` lifecycle (`Reserve`, `CancelProvenUnsent`, `MarkIssued`, `Settle`, and timeout `MarkUnsettled`), verifies error-class separation and trace minimization (3/3 tests including the local mock). Real model pilot remains `SKIPPED / UNTESTED`: no local model runtime (`ollama`, `lms`, `mlx_lm`) is installed, no pinned local model is configured, and paid calls are disabled.
+  - Status — Verified scoped single-turn local pilot on Apple M5 Metal (`qwen3:1.7b@8f68893c685c3ddff2aa3fffce2aa60a30bb2da65ca488b61fff134a4d1730e7`, `OLLAMA_NO_CLOUD=true`, loopback `127.0.0.1:11434`, zero paid spend, `protocol=ollama-select-v1/tools-v1/ctx2048/output128/temp0/think-off`). Cold (`4625.22 ms` first load, `477.20–576.88 ms` rest) and warm (`458.54–548.17 ms`) runs both scored `5/5 exact_proposal` (`2 completed`, `3 safely_blocked`, `0 failed`, `233 in / 36 out` tokens each, `costMicroUsd=0`). Wrong-digest control exited `1` after `5` `GET /api/tags` checks with `0` `/api/chat` calls (`protocol_error`, `usageStatus=unknown`, `0` effects); unset-env `make pilot-local` skipped cleanly (`SKIPPED`, `skipped=5`, `external_calls=0`). Limits: model selects only the initial `propose_note` tool call while operator decisions are simulated and target effects run in memory; multi-turn LLM reasoning and paid provider tiers remain disabled/untested.
   - P1 · 5 h · Requires WW-22, WW-24
   - _Requirements: 9.2, 10.2, 10.3_
 
