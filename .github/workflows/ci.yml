@@ -17,6 +17,7 @@ jobs:
         with:
           node-version: '24'
       - run: make validate
+      - run: python3 scripts/hygiene.py
       - name: Run first fresh Compose volume
         shell: bash
         run: |

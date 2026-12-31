@@ -212,7 +212,7 @@ See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-s
   - Run one provider pilot or local compatible model on resettable fixtures using the same tools and a fixed operator script.
   - Acceptance — Report the exact delivered subset, real costs and any incompatibility. No-key builds skip the live tier cleanly.
   - Test — Use a five-task pilot before scaling. Treat the larger grid as optional. Verify total billed tokens, failure recording, trace minimization and abort behavior.
-  - Status — Partial skeleton delivered (`internal/pilot`, `cmd/ww/pilot.go`, `make pilot-check` / `make pilot-local`): 5-task scripted baseline runs through a fresh in-memory synthetic target store per task (`2` completed, `3` safely blocked, `external_calls=0`), exercises the full `budget.Ledger` lifecycle (`Reserve`, `CancelProvenUnsent`, `MarkIssued`, `Settle`, and timeout `MarkUnsettled`), verifies error-class separation and trace minimization (2/2 `-race`). Real model pilot remains `SKIPPED / UNTESTED`: no local model runtime (`ollama`, `lms`, `mlx_lm`) is installed, no explicit local model adapter/pinned digest is configured, and paid calls are unauthorized.
+  - Status — Scripted baseline, replay and loopback adapter delivered (`internal/pilot`, `cmd/ww/pilot.go`, `make pilot-check` / `make pilot-local`): 5-task scripted baseline runs through a fresh in-memory synthetic target store per task (`2` completed, `3` safely blocked, `external_calls=0`), exercises the full `budget.Ledger` lifecycle (`Reserve`, `CancelProvenUnsent`, `MarkIssued`, `Settle`, and timeout `MarkUnsettled`), verifies error-class separation and trace minimization (3/3 tests including the local mock). Real model pilot remains `SKIPPED / UNTESTED`: no local model runtime (`ollama`, `lms`, `mlx_lm`) is installed, no pinned local model is configured, and paid calls are disabled.
   - P1 · 5 h · Requires WW-22, WW-24
   - _Requirements: 9.2, 10.2, 10.3_
 
@@ -232,7 +232,7 @@ See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-s
 
 ## Week 10
 
-- [ ] 28. WW-28 · Prepare the open-source package
+- [x] 28. WW-28 · Prepare the open-source package
   - Add README, license inventory, threat model, limitations, contribution guide, fixture template and installer checks.
   - Acceptance — A clean arm64 or Linux environment can follow the documented path. Unsupported cells are explicit.
   - Test — Perform a clean-install run with no key, minimal privileges and no pre-existing DB. Confirm deterministic fixture results.

@@ -1,10 +1,58 @@
 # WriteWitness
 
-[![Verify](https://github.com/dehuixu2002/WriteWitness/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dehuixu2002/WriteWitness/actions/workflows/ci.yml)
+**Did the agent write exactly what the reviewer approved?** WriteWitness is a local regression lab for MCP tool maintainers. It checks a synthetic ticket change against the approved operation, even if the reply is lost. The default suite requires no API key.
 
-**Did the tool write exactly what the user approved?** WriteWitness is a local regression lab for that question. It uses a scripted MCP client, a Go gateway, a synthetic ticket service, and a React report. No provider key, real ticket or paid model is involved.
+A reviewer approves one internal note on T-42. Two tools both return `accepted`. Independent readback shows that one made the note public.
 
-The default action adds one internal note to ticket T-42. One experiment returns a successful tool response after creating a public note. The verifier returns **CONFLICT**. Hide visibility in both worlds and it must return **UNKNOWN** in both. When the target closes an empty change set, the verifier can instead return **NO_EFFECT**.
+| Evidence after execution | Verdict |
+|---|---|
+| Exactly one approved change, complete and final | **CONFIRMED** |
+| Public note, wrong content, duplicate or extra attributable change | **CONFLICT** |
+| Visibility hidden or finality missing, with no proven violation | **UNKNOWN** |
+| Authoritatively closed observation proves no change | **NO_EFFECT** |
+
+## Quick start
+
+On macOS arm64 or Linux x86-64, install Go (tested with 1.27.5), Make, Python 3.10+, Node 24+ and npm. First setup downloads dependencies. Run from the repository root.
+
+```sh
+make verify-report
+make evaluate
+cat artifacts/evaluation/summary.md
+```
+
+For the live local demo add Docker with Compose v2 and OpenSSL. Run `make demo-lab`, then open [the demo](http://127.0.0.1:18080/). Review the exact proposal in **Operator Console**, inspect the exported journal in **Evidence Timeline**, and compare masked worlds in the **offline report**. Follow the [guided walkthrough](docs/demo.md) for enrollment and two-session review. Stop with `make demo-lab-stop`. Pending work is quarantined on restart. See [recovery and troubleshooting](docs/failures.md).
+
+## Execution lifecycle
+
+```mermaid
+flowchart LR
+  A[Scripted MCP client] --> B[Go gateway]
+  B --> C[Scoped proposal and policy]
+  C --> D[(PostgreSQL journal)]
+  R[React operator] -->|HTTP review| D
+  D -->|SSE via operator API| R
+  D -->|Committed single-use claim| E[Executor]
+  E -->|MCP stdio| F[(Synthetic ticket service)]
+  F --> G[Restricted observer]
+  G --> H[Contract verifier]
+  H --> D
+  D --> I[Redacted replay]
+```
+
+The launcher fixes the subject, task and contract. Explicit denial wins. A separate reviewer decides on an immutable scope. A transaction consumes permission and reserves quota before dispatch. Uncertain commit acknowledgement suppresses sending. Recovery reads the target and fences late results. A separate grader counts effects after verification. See the [trust model](SECURITY.md) and [design decisions](docs/decisions.md).
+
+## What the tests establish
+
+| Synthetic workload | Observed result | Scope |
+|---|---|---|
+| Frozen verifier regression | 225/225 verdicts agree, 100/225 determinate | 15 exclusions, 40 normalized groups, no independent holdout |
+| Blinded mutation suite | 28/28 exact matches, 0 surviving controls | 2 weak baselines and 6 mutations |
+| PostgreSQL race | 1 target call, 1 note | 32 competing sessions on one operation |
+| PostgreSQL gateway termination | 6 cuts, 0 redispatches | Separate from 120 durable-file trials |
+| Scripted pilot | 2 completed, 3 blocked | Live model untested |
+
+The [evaluation protocol](docs/evaluation.md) separates physical truth from what evidence can prove. In the frozen suite 30 of 100 violating nonempty effects could not be classified as conflicts from the available projection. All 70 provable conflicts were detected. Use `make bench-reduced` to compare five interleaved local modes under fixed offered load. Use `make bench-pg` for the separate SQL insert anchor. The [measurements](docs/validation.md) describe these fixtures only. Production capacity, arbitrary rollback detection and real-world user outcomes remain unverified.
 
 ## Run locally
 
@@ -15,7 +63,7 @@ Open the **WriteWitness** folder in your editor. The included `WriteWitness.code
 | `make walkthrough` | Run 16 scripted review and write scenarios on disposable PostgreSQL. Save `artifacts/walkthrough.json` and redacted snapshots in `artifacts/history/`. |
 | `bin/ww replay < artifacts/history/public.json` | Rebuild a recorded conflict offline after `make walkthrough`. |
 | `make demo-lab` | Start the WW-18 six-minute loopback demo on a labeled Compose project (no host port `5432`, zero external model calls). See [demo script](docs/demo.md). |
-| `make demo-lab-stop` | Stop the WW-18 demo while preserving its PostgreSQL volume (`mode: resumed` on next start). |
+| `make demo-lab-stop` | Stop the WW-18 demo while preserving its PostgreSQL volume (completed work resumes read-only). |
 | `make demo-lab-reset` | Verify ownership labels and delete only the WW-18 demo project, volume, and `.local/demo-lab/<project>/`. |
 | `make demo` | Build the CLI and refresh `web/src/report.json` from nine scenarios. |
 | `bin/ww check < bench/visibility/inputs/input-04.json` | Print a JSON verdict with reason `wrong_visibility`. |
@@ -29,7 +77,7 @@ Open the **WriteWitness** folder in your editor. The included `WriteWitness.code
 | `make bench-perf` | Print WW-23 full `288`-cell (`6h`) benchmark matrix plan (`--confirm-long` required to execute). |
 | `make budget-test` | Run WW-24 offline fail-closed model budget and micro-USD pre-reservation tests. |
 | `make pilot-check` | Run WW-25 five-task scripted baseline and zero-key skip/minimization tests. |
-| `make pilot-local` | Probe read-only for `ollama`/`lms`/`mlx_lm` (exits cleanly with `SKIPPED` when absent; zero downloads/paid fallbacks). |
+| `make pilot-local` | Check for a configured [loopback model](docs/evaluation.md#pilot-adapters) (exits cleanly with `SKIPPED` when absent; zero downloads/paid fallbacks). |
 | `make dev` | Run the experiment and serve the report on [localhost](http://127.0.0.1:5173). Stop with Ctrl+C. |
 | `make web-build` | Build and test the offline report (`web/dist/index.html`), operator console (`web/dist-operator/operator.html`), and offline evidence timeline (`web/dist-timeline/timeline.html`). |
 | `make validate` | Run Go tests, vet, race detection, TypeScript, bundling, the reader test and the embedded database suite. |
@@ -97,22 +145,6 @@ Each change follows three steps. Define the expected behavior, document the desi
 
 1. [Requirements](docs/specs/write-verification/requirements.md) define ten user stories with numbered, testable conditions.
 2. [Design](docs/specs/write-verification/design.md) identifies the process boundaries, trust assumptions, properties and future state machine.
-3. [Tasks](docs/specs/write-verification/tasks.md) tracks thirty dependency-ordered issues. WW-01 through WW-20, WW-22, WW-23, and WW-24 are checked; WW-21 (Gemini CLI handshake `PASS`, interactive LLM calls `UNTESTED`) and WW-25 (scripted skeleton complete, real local model pilot `SKIPPED / UNTESTED`) remain open for external prerequisites. Next planned work beyond WW-25 is WW-26.
+3. [Tasks](docs/specs/write-verification/tasks.md) tracks delivery. WW-01–20 and WW-22–24 cover core engineering and test infrastructure. WW-26–28 cover scoring, recovery and clean installation. WW-29–30 cover rehearsal and the candidate decision. Interactive host use (WW-21) and real inference (WW-25) remain untested.
 
-The [validation record](docs/validation.md) distinguishes tested behavior and planned work. [Original estimates](docs/backlog.csv) and [evaluation protocol](docs/evaluation.md) are planning references. The task checkboxes are authoritative for implementation progress.
-
-## Test and sync a change
-
-1. Start a feature branch from an up-to-date `main`. Run `make validate` and `git diff --check`. For database changes also run `make db-check`. Use `make db-config` to validate the Compose configuration.
-2. Commit the tested files and push the branch with `git push -u origin HEAD`. Find the run for the same commit with `gh run list --commit "$(git rev-parse HEAD)"`. Use `gh run watch RUN_ID --exit-status` to check its result.
-3. After Verify passes, fast-forward `main` to that commit, push and verify the main run. If the branches diverge, integrate the new work and repeat the tests before updating main.
-
-## Scope of this build
-
-- `cmd/ww` runs the verifier, offline replay, policy simulation, scoped proposals and operator commands. `ww check` exits 0 for every valid verdict and 2 for invalid input. A zero exit code does not mean the write was confirmed.
-- `internal/verify` evaluates only the normalized contract. Supply evidence on stdin. The checker never opens the answer key.
-- `internal/lab` negotiates two real MCP stdio links with a synthetic target. The harness collects a redacted summary of each winning call. Test-only facts are joined after the decision. A shared OS identity and trusted fixture limit the isolation claim.
-- `web` contains three separate single-file builds: the read-only snapshot viewer (`web/dist/index.html`, no session/write API code), the same-origin operator console (`web/dist-operator/operator.html`, backed by `internal/operatorapi`), and the offline searchable evidence timeline (`web/dist-timeline/timeline.html`, local `ww.journal.v1` replay with virtualized rendering and read-only recheck). `db` contains the storage boundary. An integration test feeds projected rows to `ww check`. The nine-case web report uses the in-memory fixture.
-- The PostgreSQL walkthrough records an initial observation for each claim. A separate [restart test](db/README.md#recovery-in-a-disposable-cluster) kills the gateway on both sides of a target write. Fresh CLI processes read the saved window up to three times. An unresolved operation keeps its spent grant even after reviewer acknowledgement. Bounded SSE streaming (`GET /api/v1/runs/{run}/events`), atomic group-bounded backfill, and snapshot-convergent client recovery shipped in WW-15 (verified over real TCP via `web/test/operator-live.test.mjs` against PostgreSQL 17); WW-16 added the offline evidence timeline; WW-17 added the 28-case verifier mutation suite (`ww mutate`, manifest `v2` with pinned canonical input SHA-256 digests); WW-18 packaged the six-minute loopback demo (`make demo-lab`, [docs/demo.md](docs/demo.md)) with automated dual-context Chromium E2E and a dedicated CI job (`demo-smoke`); WW-19 added and hardened the single-pass PR regression report (`make verify-report`, decoupled `VerifyPairProofs`, report bounds, permanent compiled-binary overlay tests, read-only CI job `verify-report` with `--require-chromium` on `demo-smoke`); WW-20 added offline stateful policy replay (`ww policy-replay`) with task-level quotas, causal dependency checks, and payload binding; WW-21 added the pending-only `ww host-stdio` adapter and [host compatibility matrix](docs/host-compatibility.md); WW-22 added the blinded 240-slot fault matrix (`160` unique final / `180` early+final inputs) and durable-file `SIGKILL` + `_fault_recover` model (`ww fault-matrix`, kept strictly separate from real PostgreSQL `6/6` barriers in `TestCrashRecovery`); WW-23 added the fail-closed fixed-arrival 5-mode synthetic harness (`ww perf`, local `fsync_append` durability tier); WW-24 added the flock-serialized fail-closed micro-USD model budget ledger with immutable per-reservation price binding (`internal/budget`); and WW-25 added the 5-task scripted pilot skeleton driven through a synthetic target store + full budget lifecycle and zero-key `SKIPPED` check (`ww pilot`). A timed 6-minute human rehearsal, interactive LLM Host calls, the 6h full perf grid, and live model pilot remain open.
-
-No project command connects to a live MCP target or submits user data to a model. The generated report and fixtures contain synthetic data only.
+See [contributing](CONTRIBUTING.md) for development checks and [third-party notices](THIRD_PARTY.md) for the license inventory. The repository is private. Public distribution awaits an owner decision.
