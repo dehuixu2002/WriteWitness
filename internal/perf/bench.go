@@ -344,7 +344,7 @@ func runCell(spec CellSpec, pol *policy.Policy, journalPath string, probe *cellP
 		claimed       = make(map[int64]bool)
 		targetMu      sync.Mutex
 		targetNotes   = make(map[int64]string)
-		jMu           sync.Mutex
+		writer        *cellWriter
 		jf            *os.File
 		journalOpenEr error
 	)
@@ -357,6 +357,7 @@ func runCell(spec CellSpec, pol *policy.Policy, journalPath string, probe *cellP
 			journalOpenEr = err
 		} else {
 			jf = f
+			writer = startWriter(f, probe)
 		}
 	}
 
@@ -414,14 +415,7 @@ func runCell(spec CellSpec, pol *policy.Policy, journalPath string, probe *cellP
 			}
 			t1 := time.Now()
 			line := fmt.Sprintf("{\"op\":%d,\"ev\":\"claim.committed\",\"bytes\":%d}\n", id, spec.PayloadB)
-			jMu.Lock()
-			_, werr := jf.WriteString(line)
-			var serr error
-			if werr == nil {
-				serr = syncJournal(jf, probe)
-			}
-			jMu.Unlock()
-			if werr != nil || serr != nil {
+			if writer.append(line) != nil {
 				return ts, false, true, false, true
 			}
 			ts.durableEv = 1
@@ -468,14 +462,7 @@ func runCell(spec CellSpec, pol *policy.Policy, journalPath string, probe *cellP
 				return ts, false, true, false, false
 			}
 			vstart := time.Now()
-			jMu.Lock()
-			_, werr := jf.WriteString(fmt.Sprintf("{\"op\":%d,\"ev\":\"verdict.CONFIRMED\"}\n", id))
-			var serr error
-			if werr == nil {
-				serr = syncJournal(jf, probe)
-			}
-			jMu.Unlock()
-			if werr != nil || serr != nil {
+			if writer.append(fmt.Sprintf("{\"op\":%d,\"ev\":\"verdict.CONFIRMED\"}\n", id)) != nil {
 				return ts, false, true, false, true
 			}
 			ts.verdictUs = float64(time.Since(vstart).Nanoseconds()) / 1e3
@@ -493,6 +480,7 @@ func runCell(spec CellSpec, pol *policy.Policy, journalPath string, probe *cellP
 			wid--
 			if _, ok, _, _, _ := execOne(wid, time.Now()); !ok {
 				if jf != nil {
+					writer.stop()
 					_ = jf.Close()
 				}
 				return CellResult{Status: "invalid", ErrorReason: "warmup"}
@@ -584,6 +572,7 @@ func runCell(spec CellSpec, pol *policy.Policy, journalPath string, probe *cellP
 	drain := time.Since(drainStart)
 	var closeErr error
 	if jf != nil {
+		writer.stop()
 		closeErr = jf.Close()
 	}
 	cpu1, rss1 := readRusage()
