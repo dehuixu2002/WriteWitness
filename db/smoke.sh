@@ -68,5 +68,6 @@ checks_rc=0
 wait "$checks_pid" || checks_rc=$?
 checks_pid=""
 cat "$checks_log"
-test "$ts_rc" -eq 0 && test "$checks_rc" -eq 0
+test "$ts_rc" -eq 0
+test "$checks_rc" -eq 0
 echo "PASS: live TypeScript client against Go HTTP listener and PostgreSQL 17"
