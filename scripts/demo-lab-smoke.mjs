@@ -10,6 +10,7 @@
 //
 // Pass --keep-second to leave the second launch running for manual/Chromium inspection.
 
+import { diagnostic } from "./demo-diagnostic.mjs"
 import { randomBytes } from "node:crypto"
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -302,7 +303,7 @@ async function main() {
       return ids
     }
     const db = (command, input) => execFileSync("docker", ["exec", "-i", service("postgres"),
-      "sh", "-ec", 'export PGPASSWORD="$POSTGRES_PASSWORD"\n' + command], { input, maxBuffer: 8*1024*1024 })
+      "sh", "-ec", 'export PGPASSWORD="$POSTGRES_PASSWORD"\n' + command], { input, stdio: "pipe", maxBuffer: 8*1024*1024 })
     const pendingDump = db("pg_dump -U ww_owner -Fc ww_journal")
     // Approve once with review_a, reject stale with review_b -> 412.
     const decA = await fetchText(baseA, `/api/v1/operations/${status1.live.operation}/decision`, {
@@ -473,8 +474,8 @@ async function main() {
     execFileSync("docker", ["compose", "--project-name", projPartial, "--env-file", "/dev/null", "-f", path.join(root, "compose.demo.yaml"), "up", "-d", "--wait", "postgres"], { cwd: root, env: ptEnv, stdio: "ignore" })
     execFileSync("docker", [
       "compose", "--project-name", projPartial, "--env-file", "/dev/null", "-f", path.join(root, "compose.demo.yaml"),
-      "exec", "-T", "-e", `PGPASSWORD=${ownerPw}`, "postgres",
-      "psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", "ww_owner", "-d", "ww_journal",
+      "exec", "-T", "postgres", "sh", "-ec",
+      'export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql "$@"', "psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", "ww_owner", "-d", "ww_journal",
       "-c", "ALTER TABLE journal.events DISABLE TRIGGER USER; ALTER TABLE journal.events DISABLE TRIGGER ALL; DELETE FROM journal.events WHERE handle IN (SELECT handle FROM journal.proposals WHERE run_id='ww18-live-approval'); ALTER TABLE journal.events ENABLE TRIGGER ALL; DELETE FROM journal.proposals WHERE run_id='ww18-live-approval';",
     ], { cwd: root, env: ptEnv, stdio: "ignore" })
     const ptRestart = runLauncher("up", projPartial, portPartial, true)
@@ -498,6 +499,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err)
+  console.error(diagnostic(err))
   process.exit(1)
 })

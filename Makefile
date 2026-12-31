@@ -117,7 +117,7 @@ dev: demo web/node_modules/.installed
 
 validate: test race web-build db-test
 	sh db/test-select-runner.sh
-	node --test scripts/walkthrough.test.mjs
+	node --test scripts/walkthrough.test.mjs scripts/demo-diagnostic.test.mjs
 
 db/node_modules/.installed: db/package.json db/package-lock.json
 	npm --prefix db ci --ignore-scripts --no-audit --no-fund

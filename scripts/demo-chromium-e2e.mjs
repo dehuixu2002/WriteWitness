@@ -4,6 +4,7 @@
 // existing user browser profile or DevToolsActivePort). Zero screenshots, videos, or traces are saved
 // so enrollment tokens cannot leak into artifacts. Zero extra npm dependencies (uses Node native WebSocket CDP).
 
+import { diagnostic } from "./demo-diagnostic.mjs"
 import { randomBytes } from "node:crypto"
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
@@ -244,7 +245,7 @@ async function main() {
   const onSignal = () => {
     try { cdp?.close() } catch {}
     try { proc?.kill("SIGTERM") } catch {}
-    if (startedDemo) runLauncher("reset", true)
+    if (startedDemo) runLauncher("reset")
     try { fs.rmSync(profileDir, { recursive: true, force: true }) } catch {}
     process.exit(130)
   }
@@ -369,7 +370,7 @@ async function main() {
     assert.ok(!exportJSON.includes(tokA) && !exportJSON.includes(tokB))
     const lost = await fetch(`${base}/demo/exports/dropped.json`)
     assert.equal(lost.status,200)
-    const lostReplay = JSON.parse(execFileSync(path.join(root,"bin","ww"),["replay"],{input:await lost.text(),encoding:"utf8"}))
+    const lostReplay = JSON.parse(execFileSync(path.join(root,"bin","ww"),["replay"],{stdio:"pipe",input:await lost.text(),encoding:"utf8"}))
     assert.equal(lostReplay.operations.length,1)
     assert.equal(lostReplay.operations[0].state,"CONFIRMED")
     assert.equal(lostReplay.operations[0].reason,"exact_change")
@@ -416,7 +417,7 @@ async function main() {
     process.removeListener("SIGTERM", onSignal)
     try { cdp?.close() } catch {}
     try { proc?.kill("SIGTERM") } catch {}
-    if (startedDemo) runLauncher("reset", true)
+    if (startedDemo) runLauncher("reset")
     try { fs.rmSync(profileDir, { recursive: true, force: true }) } catch {}
     if (summaryPath) {
       fs.mkdirSync(path.dirname(summaryPath), { recursive: true })
@@ -426,6 +427,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err)
+  console.error(diagnostic(err))
   process.exit(1)
 })

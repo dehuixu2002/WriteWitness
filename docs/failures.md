@@ -23,3 +23,5 @@ Run `make rehearse-failures` with Docker, an unused loopback port and disposable
 ## Privacy
 
 The authorized detail view needs the exact synthetic note. Snapshots, SSE, exported histories, JUnit, CSV, Markdown, static bundles and audit logs have separate redaction checks. Demo smoke checks generated tokens and the six replay exports. `python3 scripts/privacy.py` scans generated surfaces after build. Pass a downloaded verification log as an argument for an additional marker check. Marker scanning is a regression check, not proof of absence of every secret. Recordings are disabled.
+
+Demo CI failures disclose only the failure class and script position where available. Raw child errors can include command arguments, assertion values or captured database output. The partial-initialization rehearsal takes its database password from the disposable container environment. Inspect failures locally with synthetic data and keep unfiltered traces private.
