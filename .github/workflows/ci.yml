@@ -128,12 +128,7 @@ jobs:
           make budget-test
           make pilot-check
           make pilot-local
-          # Verify clean-checkout tests ran without skipping.
-          go test -count=1 -v -run 'TestRealStdioHostAdapterDiscoveryAndProtocolCheck|TestFaultMatrixSixSubprocessBarriersSmoke|TestCompiledVerifierOverlaysClassifyAsFail' ./internal/hostcontract ./internal/faultmatrix ./internal/report | tee "$RUNNER_TEMP/ww-nonskip.log"
-          if grep -q -- '--- SKIP:' "$RUNNER_TEMP/ww-nonskip.log"; then
-            echo "unexpected SKIP in required gate tests" >&2
-            exit 1
-          fi
+          python3 scripts/required-tests.py
       - name: Publish safe Markdown summary
         if: always()
         shell: bash

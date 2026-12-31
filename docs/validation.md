@@ -332,3 +332,7 @@ The 6-minute target is a walkthrough schedule and has not been timed end-to-end 
 - `go test -race -count=3 ./internal/operatorapi ./internal/mutation ./internal/verify && go vet -tags dbintegration ./...` passed.
 - `make validate db-config` passed across all 9 Go packages (`-race`), 3 single-file web bundles, `web/test/*.test.mjs` (24 pass, 0 fail, 1 skipped), `db/storage.test.mjs` (9/9), `db/test-select-runner.sh`, and `scripts/walkthrough.test.mjs` (3/3).
 - `bin/ww mutate` returned `status: "pass"`, `ok: true`, `totalCases: 28`, `blindPairsChecked: 2`, `blindPairsByteEqual: true`, `blindPairProofsOk: true`, and `restorationEqual: true`.
+
+### WW-19 required inventory
+
+Run `make build && WW_CLI_BIN="$PWD/bin/ww" python3 scripts/required-tests.py`. The gate checks package and top-level test names against Go JSON run/pass events. Missing, duplicate, renamed, failed and skipped tests invalidate the gate. Subtest failures and skips also block it.
