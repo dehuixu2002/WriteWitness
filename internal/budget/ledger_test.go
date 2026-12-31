@@ -347,3 +347,45 @@ func TestBudgetCrossProcessRaceAndCorruptStateAndPersistRollback(t *testing.T) {
 		t.Fatalf("unwritable state lock path must fail closed")
 	}
 }
+
+func TestRejectMalformedExistingState(t *testing.T) {
+	now := time.Now()
+	cfg := budget.Config{StatePath: filepath.Join(t.TempDir(), "state"), Enabled: true, BudgetMicro: 1000, MaxCalls: 1, Price: syntheticPrice(now)}
+	for _, bad := range []string{"{}", "null", `{"reservations":{"lost":{"state":"unexpected"}}}`} {
+		if err := os.WriteFile(cfg.StatePath, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if l, e := budget.Open(cfg); e == nil {
+			_, _, e = l.Reserve(budget.Request{LogicalID: "x", ModelSnapshot: "fake-model-v1", MaxUsage: budget.Usage{InputTokens: 1}})
+			t.Errorf("accepted %s reserve err %v", bad, e)
+		}
+		if b, _ := os.ReadFile(cfg.StatePath); string(b) != bad {
+			t.Error("overwrote evidence")
+		}
+	}
+}
+
+func TestStaleWorkerAndStateLoss(t *testing.T) {
+	cfg := budget.Config{Enabled: true, MaxCalls: 2, BudgetMicro: 1000, StatePath: filepath.Join(t.TempDir(), "ledger"), Price: syntheticPrice(time.Now())}
+	a, e := budget.Open(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	req := budget.Request{LogicalID: "x", ModelSnapshot: cfg.Price.ModelSnapshot, MaxUsage: budget.Usage{InputTokens: 10}}
+	if _, _, e = a.Reserve(req); e != nil {
+		t.Fatal(e)
+	}
+	cfg.MaxCalls = 0
+	if _, e = budget.Open(cfg); e != nil {
+		t.Fatal(e)
+	}
+	if a.MarkIssued("x") == nil {
+		t.Fatal("stale limit")
+	}
+	if e = os.Remove(cfg.StatePath); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = budget.Open(cfg); e == nil || a.Snapshot().RemainingMicro != -1 {
+		t.Fatal("missing state reset")
+	}
+}

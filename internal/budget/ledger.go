@@ -6,6 +6,7 @@
 package budget
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	LedgerSchema = "ww.model-budget.v1"
+	LedgerSchema = "ww.model-budget.v2"
 
 	StateReserved       = "reserved"
 	StateIssued         = "issued"
@@ -73,7 +74,7 @@ type PriceSnapshot struct {
 }
 
 func (p PriceSnapshot) validateFields() error {
-	if p.Version == "" || p.Provider == "" || p.ModelSnapshot == "" || p.Currency == "" || p.Unit != "per_1k_tokens" || p.Source == "" {
+	if p.Version == "" || p.Provider == "" || p.ModelSnapshot == "" || p.Currency != "USD" || p.ValidFrom.IsZero() || !p.ValidUntil.After(p.ValidFrom) || p.Unit != "per_1k_tokens" || p.Source == "" {
 		return ErrInvalidPrice
 	}
 	if p.InputMicroPer1k < 0 || p.CachedInputMicroPer1k < 0 || p.OutputMicroPer1k < 0 || p.OtherFlatMicro < 0 {
@@ -178,6 +179,7 @@ func (r Request) ParamDigest() string {
 }
 
 type Reservation struct {
+	MaxUsage      Usage         `json:"maxUsage"`
 	LogicalID     string        `json:"logicalId"`
 	ParamDigest   string        `json:"paramDigest"`
 	PriceVersion  string        `json:"priceVersion"`
@@ -236,36 +238,63 @@ func freshState(cfg Config) persistedState {
 
 func applyConfigBounds(st *persistedState, cfg Config) {
 	// Never resurrect higher or enabled limits from stale disk state.
-	st.Schema = LedgerSchema
-	st.Enabled = cfg.Enabled
-	st.BudgetMicro = cfg.BudgetMicro
-	st.MaxCalls = cfg.MaxCalls
-	if st.Reservations == nil {
-		st.Reservations = map[string]*Reservation{}
-	}
-	recompute(st)
+	st.Enabled = st.Enabled && cfg.Enabled
+	st.BudgetMicro = min(st.BudgetMicro, cfg.BudgetMicro)
+	st.MaxCalls = min(st.MaxCalls, cfg.MaxCalls)
 }
 
-func recompute(st *persistedState) {
+var errCorrupt = errors.New("invalid budget state, reconcile before use")
+
+func recompute(st *persistedState) error {
 	var settled, outstanding, overage int64
 	active := 0
-	for _, r := range st.Reservations {
+	if st.Schema != LedgerSchema || st.Reservations == nil || st.MaxCalls < 0 || st.BudgetMicro < 0 || st.Frozen != (st.FreezeReason != "") {
+		return errCorrupt
+	}
+	for id, r := range st.Reservations {
+		if r == nil || id == "" || id != r.LogicalID || len(r.ParamDigest) != 64 || r.Price.validateFields() != nil || r.Price.Version != r.PriceVersion {
+			return errCorrupt
+		}
+		if _, err := hex.DecodeString(r.ParamDigest); err != nil {
+			return errCorrupt
+		}
+		cost, err := r.Price.ComputeCostMicro(r.MaxUsage)
+		if err != nil || cost != r.ReservedMicro {
+			return errCorrupt
+		}
+		if r.State != StateSettled && (r.SettledUsage != nil || r.ActualMicro != 0 || r.OverageMicro != 0 || r.ReconcileFlag) {
+			return errCorrupt
+		}
 		switch r.State {
 		case StateSettled:
-			settled += r.ActualMicro
-			overage += r.OverageMicro
+			if r.SettledUsage == nil {
+				return errCorrupt
+			}
+			actual, e := r.Price.ComputeCostMicro(*r.SettledUsage)
+			if e != nil || r.ActualMicro != actual || r.OverageMicro != max(0, actual-cost) || (!st.Frozen && (r.OverageMicro > 0 || r.ReconcileFlag)) {
+				return errCorrupt
+			}
+			settled, err = addChecked(settled, actual)
+			if err == nil {
+				overage, err = addChecked(overage, r.OverageMicro)
+			}
 			active++
 		case StateReserved, StateIssued, StateUnsettled:
-			outstanding += r.ReservedMicro
+			outstanding, err = addChecked(outstanding, cost)
 			active++
 		case StateCanceledUnsent:
-			// Proven unsent: releases reserved quota.
+		default:
+			return errCorrupt
+		}
+		if err != nil {
+			return err
 		}
 	}
-	st.SettledMicro = settled
-	st.OutstandingMicro = outstanding
-	st.ActiveCalls = active
-	st.TotalActualOverage = overage
+	if _, err := addChecked(settled, outstanding); err != nil {
+		return err
+	}
+	st.SettledMicro, st.OutstandingMicro, st.ActiveCalls, st.TotalActualOverage = settled, outstanding, active, overage
+	return nil
 }
 
 func readStateFile(path string, cfg Config) (persistedState, error) {
@@ -280,8 +309,16 @@ func readStateFile(path string, cfg Config) (persistedState, error) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return persistedState{}, fmt.Errorf("corrupt budget ledger state: %w", err)
 	}
-	if st.Schema != "" && st.Schema != LedgerSchema {
-		return persistedState{}, fmt.Errorf("unsupported budget ledger schema %q", st.Schema)
+	// Only accept the canonical writer format. This also rejects duplicate keys,
+	// unknown fields, absent required zeroes and explicit null substitutions.
+	var compact bytes.Buffer
+	encoded, e := json.Marshal(st)
+	if e != nil || json.Compact(&compact, raw) != nil || !bytes.Equal(compact.Bytes(), encoded) {
+		return persistedState{}, errCorrupt
+	}
+	old := st
+	if err := recompute(&st); err != nil || old.SettledMicro != st.SettledMicro || old.OutstandingMicro != st.OutstandingMicro || old.ActiveCalls != st.ActiveCalls || old.TotalActualOverage != st.TotalActualOverage {
+		return persistedState{}, errCorrupt
 	}
 	applyConfigBounds(&st, cfg)
 	return st, nil
@@ -312,7 +349,15 @@ func writeStateAtomic(path string, st persistedState) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func (l *Ledger) withLockedState(persistOnOK bool, fn func(*persistedState) (bool, error)) error {
@@ -323,6 +368,9 @@ func (l *Ledger) withLockedState(persistOnOK bool, fn func(*persistedState) (boo
 		applyConfigBounds(&cp, l.cfg)
 		dirty, err := fn(&cp)
 		if dirty || err == nil {
+			if e := recompute(&cp); e != nil {
+				return e
+			}
 			l.state = cp
 		}
 		return err
@@ -342,12 +390,27 @@ func (l *Ledger) withLockedState(persistOnOK bool, fn func(*persistedState) (boo
 	}
 	defer syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
 
+	if _, err := os.Stat(l.absState); os.IsNotExist(err) {
+		info, e := lf.Stat()
+		if e != nil || info.Size() != 0 {
+			return errCorrupt
+		}
+	}
 	st, err := readStateFile(l.absState, l.cfg)
 	if err != nil {
 		return err
 	}
 	forcePersist, callErr := fn(&st)
 	if (callErr == nil && persistOnOK) || forcePersist {
+		if e := recompute(&st); e != nil {
+			return e
+		}
+		if _, e := lf.WriteAt([]byte("v2"), 0); e != nil {
+			return e
+		}
+		if e := lf.Sync(); e != nil {
+			return e
+		}
 		if werr := writeStateAtomic(l.absState, st); werr != nil {
 			return werr
 		}
@@ -373,6 +436,9 @@ func (l *Ledger) cloneInMem() persistedState {
 }
 
 func Open(cfg Config) (*Ledger, error) {
+	if cfg.MaxCalls < 0 || cfg.BudgetMicro < 0 {
+		return nil, errCorrupt
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -397,7 +463,7 @@ func Open(cfg Config) (*Ledger, error) {
 		}
 		_ = lf.Close()
 		// Validate any existing state file right away.
-		if err := l.withLockedState(false, func(*persistedState) (bool, error) { return false, nil }); err != nil {
+		if err := l.withLockedState(true, func(*persistedState) (bool, error) { return false, nil }); err != nil {
 			return nil, err
 		}
 	}
@@ -454,7 +520,7 @@ func (l *Ledger) Reserve(req Request) (Reservation, bool, error) {
 			PriceVersion:  l.cfg.Price.Version,
 			Price:         l.cfg.Price,
 			State:         StateReserved,
-			ReservedMicro: cost,
+			ReservedMicro: cost, MaxUsage: req.MaxUsage,
 		}
 		st.Reservations[req.LogicalID] = res
 		recompute(st)
@@ -482,9 +548,14 @@ func (l *Ledger) MarkIssued(logicalID string) error {
 		if st.Frozen {
 			return false, ErrFrozen
 		}
-		recompute(st)
+		if e := recompute(st); e != nil {
+			return false, e
+		}
 		if st.SettledMicro+st.OutstandingMicro > st.BudgetMicro || st.ActiveCalls > st.MaxCalls {
 			return false, ErrInsufficientBudget
+		}
+		if err := r.Price.Validate(l.cfg.Now()); err != nil {
+			return false, err
 		}
 		r.State = StateIssued
 		return true, nil
@@ -564,7 +635,9 @@ func (l *Ledger) Settle(logicalID string, usage Usage) (Reservation, bool, error
 			st.Frozen = true
 			st.FreezeReason = "actual_overage:" + logicalID
 		}
-		recompute(st)
+		if e := recompute(st); e != nil {
+			return false, e
+		}
 		if st.SettledMicro+st.OutstandingMicro > st.BudgetMicro {
 			st.Frozen = true
 			if st.FreezeReason == "" {
@@ -597,7 +670,7 @@ type Snapshot struct {
 
 func (l *Ledger) Snapshot() Snapshot {
 	var snap Snapshot
-	_ = l.withLockedState(false, func(st *persistedState) (bool, error) {
+	err := l.withLockedState(false, func(st *persistedState) (bool, error) {
 		recompute(st)
 		rem := st.BudgetMicro - st.SettledMicro - st.OutstandingMicro
 		if rem < 0 {
@@ -612,5 +685,8 @@ func (l *Ledger) Snapshot() Snapshot {
 		}
 		return false, nil
 	})
+	if err != nil {
+		return Snapshot{Frozen: true, RemainingMicro: -1, OutstandingMicro: -1, SettledMicro: -1, Source: "unavailable", FreezeReason: "read_error"}
+	}
 	return snap
 }
