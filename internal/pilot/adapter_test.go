@@ -1,0 +1,49 @@
+package pilot
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestLoopbackAndReplay(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	calls := []Selection{}
+	for _, v := range DefaultTasks() {
+		calls = append(calls, Selection{"propose_note", Arguments{v.Ticket, v.Visibility, v.Body}})
+	}
+	raw, _ := json.Marshal(calls)
+	r, e := Replay(strings.NewReader(string(raw)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	replayReport, e := Run(Options{Source: SourceReplay, Adapter: r})
+	if e != nil || replayReport.ExternalCalls != 0 || replayReport.CompletedTasks != 2 {
+		t.Fatal(e, replayReport)
+	}
+	i := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			fmt.Fprintf(w, `{"models":[{"name":"test","digest":"%s"}]}`, digest)
+			return
+		}
+		b, _ := json.Marshal(calls[i])
+		i++
+		fmt.Fprintf(w, `{"model":"test","done":true,"prompt_eval_count":10,"eval_count":12,"message":{"tool_calls":[{"function":%s}]}}`, b)
+	}))
+	defer server.Close()
+	ledger, _ := PilotLedger(true)
+	rep, e := Run(Options{Source: SourceLocal, Adapter: local{"test", digest, server.URL}, Budget: ledger})
+	if e != nil || rep.CompletedTasks != 2 || rep.SafelyBlockedTasks != 3 || rep.ExternalCalls != 5 || ledger.Snapshot().ActiveCalls != 5 || rep.Tasks[4].Usage.OutputTokens != 12 {
+		t.Fatal(rep, e)
+	}
+	calls[0].Arguments.Body = "other"
+	calls[1].Name = "execute_note"
+	bad, e := Run(Options{Source: SourceReplay, Adapter: &replay{calls}})
+	if e != nil || bad.FailedTasks != 2 || !bad.Tasks[0].InvalidArguments || !bad.Tasks[1].UnauthorizedAttempt || bad.Tasks[0].ActualEffects != 0 {
+		t.Fatal(bad)
+	}
+}

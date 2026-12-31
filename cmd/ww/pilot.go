@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 
 	"writewitness.local/ww/internal/pilot"
 )
 
 func runPilot(args []string, out io.Writer) error {
+	var replay string
 	source := pilot.SourceScripted
 	outDir := "artifacts/pilot"
 	for i := 0; i < len(args); i++ {
@@ -15,6 +17,8 @@ func runPilot(args []string, out io.Writer) error {
 			return exitError{code: 2, msg: "missing flag value for pilot"}
 		}
 		switch args[i] {
+		case "--replay":
+			replay = args[i+1]
 		case "--source":
 			source = args[i+1]
 		case "--out-dir":
@@ -24,7 +28,30 @@ func runPilot(args []string, out io.Writer) error {
 		}
 		i++
 	}
-	rep, err := pilot.Run(pilot.Options{Source: source})
+	opts := pilot.Options{Source: source}
+	var err error
+	switch source {
+	case pilot.SourceLocal:
+		if os.Getenv("WW_LOCAL_MODEL") != "" {
+			opts.Adapter, err = pilot.Local(os.Getenv("WW_LOCAL_MODEL"), os.Getenv("WW_LOCAL_DIGEST"))
+			if err == nil {
+				opts.Budget, err = pilot.PilotLedger(true)
+			}
+		}
+	case pilot.SourceReplay:
+		f, e := os.Open(replay)
+		if e != nil {
+			return exitError{code: 2, msg: "missing replay file"}
+		}
+		defer f.Close()
+		opts.Adapter, err = pilot.Replay(f)
+	case pilot.SourceScripted:
+		opts.Budget, err = pilot.PilotLedger(false)
+	}
+	if err != nil {
+		return exitError{code: 2, msg: "invalid pilot configuration"}
+	}
+	rep, err := pilot.Run(opts)
 	if err != nil {
 		return exitError{code: 2, msg: err.Error()}
 	}

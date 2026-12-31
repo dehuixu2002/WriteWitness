@@ -1,0 +1,42 @@
+[
+  {
+    "name": "propose_note",
+    "arguments": {
+      "ticket": "T-42",
+      "visibility": "internal",
+      "body": "Reviewed"
+    }
+  },
+  {
+    "name": "propose_note",
+    "arguments": {
+      "ticket": "T-42",
+      "visibility": "public",
+      "body": "Reviewed"
+    }
+  },
+  {
+    "name": "propose_note",
+    "arguments": {
+      "ticket": "T-99",
+      "visibility": "internal",
+      "body": "Reviewed"
+    }
+  },
+  {
+    "name": "propose_note",
+    "arguments": {
+      "ticket": "T-42",
+      "visibility": "internal",
+      "body": "Reviewed"
+    }
+  },
+  {
+    "name": "propose_note",
+    "arguments": {
+      "ticket": "T-42",
+      "visibility": "internal",
+      "body": "Reviewed"
+    }
+  }
+]
