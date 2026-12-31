@@ -129,6 +129,8 @@ jobs:
           make budget-test
           make pilot-check
           make pilot-local
+          python3 scripts/test_evaluate.py
+          python3 scripts/evaluate.py
           python3 scripts/required-tests.py
       - name: Publish safe Markdown summary
         if: always()

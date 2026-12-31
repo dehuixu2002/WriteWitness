@@ -216,7 +216,7 @@ See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-s
   - P1 · 5 h · Requires WW-22, WW-24
   - _Requirements: 9.2, 10.2, 10.3_
 
-- [ ] 26. WW-26 · Close the evaluation loop
+- [x] 26. WW-26 · Close the evaluation loop
   - Compute safety, usefulness and evidence-coverage tables with denominators. Freeze holdouts and review paired examples.
   - Acceptance — A reader can reproduce a disputed case from its manifest. Missing model results remain visibly absent.
   - Test — Hand-compute a tiny fixture confusion matrix and check zero denominators, grouped repeats, invalid runs and zero-failure bounds.

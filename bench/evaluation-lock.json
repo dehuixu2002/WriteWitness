@@ -1,0 +1,9 @@
+{
+  "schema": "ww.evaluation.v1",
+  "manifest": "ww.fault-manifest.v1",
+  "seed": 20261228,
+  "digest": "d8628e7b2da8e5a3",
+  "oracleSha256": "76b04980d8894387ab50250620273f7f215f7c94ed4bc4a9b806c046efeb2791",
+  "split": "regression",
+  "independentHoldout": null
+}

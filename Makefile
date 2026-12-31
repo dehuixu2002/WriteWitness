@@ -176,3 +176,10 @@ bench-reduced: build
 .PHONY: bench-pg
 bench-pg:
 	sh scripts/pg-anchor.sh
+
+.PHONY: evaluate
+evaluate: build
+	python3 -c 'from pathlib import Path; [p.unlink(missing_ok=True) for p in (Path("artifacts/evaluation") / n for n in ("summary.md","cases.csv","report.json"))]'
+	$(MAKE) bench-fault-smoke bench-perf-smoke pilot-check
+	python3 scripts/test_evaluate.py
+	python3 scripts/evaluate.py

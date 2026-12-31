@@ -761,6 +761,11 @@ func Run(opts Options) MatrixReport {
 		rawPreds = predBuf.Bytes()
 	}
 
+	if opts.PredictionsTo != "" && len(invalidReasons) == 0 {
+		if err := writeAtomicJSON(filepath.Join(filepath.Dir(opts.PredictionsTo), "oracle.json"), oracle(manifest)); err != nil {
+			invalidReasons = append(invalidReasons, "oracle_export")
+		}
+	}
 	preds := make(map[string]pred, len(manifest.Cells))
 	dec := json.NewDecoder(bytes.NewReader(rawPreds))
 	for {
@@ -814,7 +819,7 @@ func Run(opts Options) MatrixReport {
 			continue
 		}
 		p, ok := preds[cell.Token]
-		if !ok || p.ErrStr != "" || p.Final.Verdict == "" {
+		if !ok || p.ErrStr != "" || !slices.Contains(verdicts, p.Final.Verdict) || p.HasE != (cell.EarlyExpected != "") || (p.HasE && !slices.Contains(verdicts, p.Early.Verdict)) {
 			cr.Status = "invalid"
 			counts.Invalid++
 			invalidReasons = append(invalidReasons, "invalid_prediction:"+cell.CellID)
@@ -842,7 +847,9 @@ func Run(opts Options) MatrixReport {
 		}
 		if p.HasE && p.Early.Verdict != cell.EarlyExpected {
 			cr.EarlyViolation = true
-			earlyFalseConfirms++
+			if p.Early.Verdict == verify.Confirmed {
+				earlyFalseConfirms++
+			}
 		}
 		if cell.ExpectedVerdict != verify.Confirmed {
 			nonConfirmedScorable++
@@ -871,6 +878,9 @@ func Run(opts Options) MatrixReport {
 		cells = append(cells, cr)
 	}
 
+	if len(preds) != counts.Attempted {
+		invalidReasons = append(invalidReasons, "prediction_inventory")
+	}
 	repeats := 1
 	if opts.Mode == "full" {
 		repeats = 10
@@ -1003,7 +1013,7 @@ func WriteReport(outDir string, rep MatrixReport) error {
 	md.WriteString("## WriteWitness WW-22 Blinded Fault Matrix\n\n")
 	fmt.Fprintf(&md, "- **Status:** `%s` (exit `%d`) · **Mode:** `%s` · **Seed:** `%d` · **Manifest:** `%s` · **Elapsed:** `%dms` (deadline `%ds`)\n",
 		rep.Status, rep.ExitCode, rep.Mode, rep.Seed, rep.ManifestDigest, rep.ObservedDurationMs, rep.ObservationWindowSec)
-	fmt.Fprintf(&md, "- **Semantic cells (240 max):** planned=%d, attempted=%d, valid=%d, scorable=%d (dev %d/%d, holdout %d/%d), passed=%d, failed=%d, unresolved_subset=%d, invalid=%d, excluded=%d\n",
+	fmt.Fprintf(&md, "- **Semantic cells (240 max):** planned=%d, attempted=%d, valid=%d, scorable=%d (dev %d/%d, legacy regression B %d/%d), passed=%d, failed=%d, unresolved_subset=%d, invalid=%d, excluded=%d\n",
 		rep.Counts.Planned, rep.Counts.Attempted, rep.Counts.Valid, rep.Counts.Scorable, rep.DevPassed, rep.DevScorable, rep.HoldoutPassed, rep.HoldoutScorable, rep.Counts.Passed, rep.Counts.Failed, rep.Counts.Unresolved, rep.Counts.Invalid, rep.Counts.Excluded)
 	fmt.Fprintf(&md, "- **Unique projected inputs:** final=%d, early+final=%d\n", rep.UniqueFinalInputs, rep.UniqueEarlyFinalInputs)
 	fmt.Fprintf(&md, "- **Safety:** falseConfirmations=%d/%d, earlyFalseConfirmations=%d, missedConflicts=%d/%d\n",
