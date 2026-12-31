@@ -2,7 +2,9 @@
 
 This record separates three distinct evidence layers so automated SDK tests are never mistaken for a live interactive MCP host run.
 
-## Environment probed
+[Persistent setup](mcp-host-setup.md) · [Acceptance evidence](mcp-host-validation.md)
+
+## Historical Gemini probe
 
 - OS / Arch: macOS (`darwin/arm64`)
 - Installed host: **Gemini CLI `0.18.4`** (no `claude`, `codex`, `cursor`, `ollama`, `lms`, or `mlx_lm` found on `PATH`).
@@ -57,7 +59,7 @@ Isolated acceptance runs (`make host-lab` + `python3 scripts/host-accept.py reje
 | Step | Status | Evidence / notes |
 |---|---|---|
 | Tool discovery (`mcpServerStatus/list`) | `PASS` | Discovered exactly `propose_note`, `note_status`, `execute_note` on both initial and fresh reconnected `codex` processes |
-| Negative input rejections (`T-99`, `public`, foreign handle, changed body) | `PASS` | All returned `isError: true`; `calls=0, effects=0` |
+| Negative input rejections (`T-99`, `public`, unknown UUID, changed body) | `PASS` | All returned `isError: true`; `calls=0, effects=0` |
 | Pending execute before review | `PASS` | Returned `state: "PENDING"`; `calls=0, effects=0` |
 | Reject flow + fresh Codex process reconnect | `PASS` | Independent `review_a` HTTP decision `reject` → `DENIED`; repeat & fresh-process status/execute stayed `DENIED`, `calls=0, effects=0` |
 | Approve flow + execute once + fresh Codex process reconnect | `PASS` | Independent `review_a` HTTP decision `approve` → `CONFIRMED`, `calls=1, effects=1`; repeat & fresh-process status/execute stayed `CONFIRMED`, `calls=1, effects=1` (zero resends) |

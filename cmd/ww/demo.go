@@ -469,10 +469,15 @@ func demoExistsRun(ctx context.Context, gw *pgx.Conn, run string) (string, bool,
 }
 
 func (rt *demoRuntime) graderEffects(ctx context.Context, targetRun, handle string) int {
-	if targetRun == "" {
-		return 0
-	}
 	var n int
+	if targetRun == "" {
+		// Pending, denied and expired operations have no target window.
+		// Still check for side effects by the globally unique operation handle.
+		if handle == "" || rt.grader.QueryRow(ctx, `SELECT count(*) FROM target.changes WHERE operation_id=$1`, handle).Scan(&n) != nil {
+			return -1
+		}
+		return n
+	}
 	if err := rt.grader.QueryRow(ctx, `SELECT count(*) FROM target.changes WHERE run_id=$1::text::uuid AND operation_id=$2`,
 		targetRun, handle).Scan(&n); err != nil {
 		return -1

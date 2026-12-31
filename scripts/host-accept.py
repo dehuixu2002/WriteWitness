@@ -67,8 +67,9 @@ def review(handle,choice):
     check(all(detail[k]==v for k,v in NOTE.items()))
     http(path+"/decision",dict(action=choice),auth)
 
-def counts(n):
+def counts(ref,n):
     live=http("/demo/status")[0]["live"]
+    check(live["operation"] == ref["operation"])
     check(live["calls"]==n and live["effects"]==n)
 
 def scenario(choice):
@@ -78,19 +79,26 @@ def scenario(choice):
         op=call("propose_note",NOTE)
         ref=dict(operation=op["operation"])
         check(call("execute_note",ref)["state"]=="PENDING")
-        counts(0)
+        counts(ref,0)
         call("note_status",dict(operation="01234567-1234-4123-8123-0123456789ab"),True)
+        other=http("/demo/status")[0]["cases"][0]["operation"]
+        check(other and other!=ref["operation"])
+        for name in ("note_status","execute_note"):
+            call(name,dict(operation=other),True)
+        counts(ref,0)
         review(ref["operation"],choice)
         call("propose_note",dict(NOTE,body="changed"),True)
-        counts(0)
+        counts(ref,0)
         want="CONFIRMED" if choice=="approve" else "DENIED"
         for name in ("execute_note","note_status","execute_note"):
-            check(call(name,ref)["state"]==want)
-        counts(int(choice=="approve"))
+            state=call(name,ref)
+            check(state["operation"]==ref["operation"] and state["state"]==want)
+        counts(ref,int(choice=="approve"))
     with host() as call:
         for name in ("note_status","execute_note"):
-            check(call(name,ref)["state"]==want)
-        counts(int(choice=="approve"))
+            state=call(name,ref)
+            check(state["operation"]==ref["operation"] and state["state"]==want)
+        counts(ref,int(choice=="approve"))
     print("PASS",choice,want,"fresh host reconnect")
 
 def expired():
@@ -103,7 +111,7 @@ def expired():
         print("granted",flush=True)
         time.sleep(302)
         check(call("execute_note",ref)["state"]=="EXPIRED")
-        counts(0)
+        counts(ref,0)
         print("PASS expired")
 
 if __name__=="__main__":
