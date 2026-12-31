@@ -119,6 +119,27 @@ func TestDispatchRace(t *testing.T) {
 		}
 	}
 	op, raw := prepare("race", "one")
+	// Interrupted connection before claim must never call the fixture.
+	disconnected := testLogin(t, ctx, "service_gateway", "ww_journal", "PGPASSWORD")
+	offline, err := EnrollExecutor(e, disconnected, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = disconnected.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = offline.Call(ctx, "execute_note", raw); err == nil {
+		t.Fatal("closed gateway accepted write")
+	}
+	count(op, 0)
+	changed := e
+	changed.ToolRevision = "note.v2"
+	if alternate, err := EnrollExecutor(changed, sessions[0], target); err == nil {
+		if _, err = alternate.Call(ctx, "execute_note", raw); err == nil {
+			t.Fatal("changed revision accepted")
+		}
+	}
+	count(op, 0)
 	target.version = 6
 	if _, err := serviceFor(0).Call(ctx, "execute_note", raw); err != ErrPreflight {
 		t.Fatal("stale target version allowed")

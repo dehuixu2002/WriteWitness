@@ -216,6 +216,24 @@ BEGIN
         RAISE EXCEPTION 'rollback retained claim data';
     END IF;
 END $$;
+SAVEPOINT lost_authority;
+UPDATE journal.reviewers SET expires_at=clock_timestamp()-interval '1 second';
+SET LOCAL ROLE ww_gateway;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM journal.proposals WHERE journal.claim_dispatch(handle,binding,'11111111-0000-4000-8000-000000000001') IS NOT NULL)
+        THEN RAISE EXCEPTION 'expired or revoked reviewer issued a claim'; END IF;
+END $$;
+ROLLBACK TO lost_authority;
+SAVEPOINT lost_authority;
+DELETE FROM journal.reviewers WHERE login=session_user;
+SET LOCAL ROLE ww_gateway;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM journal.proposals WHERE journal.claim_dispatch(handle,binding,'11111111-0000-4000-8000-000000000001') IS NOT NULL)
+        THEN RAISE EXCEPTION 'expired or revoked reviewer issued a claim'; END IF;
+END $$;
+ROLLBACK TO lost_authority;
 UPDATE journal.policy_head SET epoch=8;
 SET LOCAL ROLE ww_gateway;
 DO $$

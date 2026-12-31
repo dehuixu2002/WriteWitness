@@ -223,7 +223,7 @@ See the [validation record](../../validation.md). On branch `feat/ww19-25-eval-s
   - P0 · 5 h · Requires WW-22, WW-23
   - _Requirements: 9.1, 9.2, 9.3_
 
-- [ ] 27. WW-27 · Review privacy and failures
+- [x] 27. WW-27 · Review privacy and failures
   - Rehearse no database, lost decision reply, changed tool, expired private material, restored old volume and operator logout.
   - Acceptance — Writes fail closed. Restore cannot silently resurrect a spent run. Public artifacts omit private values.
   - Test — Check fixtures with synthetic sentinels, restricted grants, stale session, corrupted evidence and permission downgrade.

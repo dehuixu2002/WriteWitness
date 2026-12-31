@@ -18,6 +18,10 @@ func TestRecoveryUsesFrozenProfile(t *testing.T) {
 	if _, err = j.contract("demo", "other"); err == nil {
 		t.Fatal("cross-run read")
 	}
+	j.payload = nil
+	if _, err = j.contract("demo", "run"); err == nil {
+		t.Fatal("missing private payload")
+	}
 	j.payload = []byte(`{"ticket":"T-42","ticket":"T-17","visibility":"internal","body":"Checked"}`)
 	if _, err = j.contract("demo", "run"); err == nil {
 		t.Fatal("ambiguous contract")

@@ -183,3 +183,10 @@ evaluate: build
 	$(MAKE) bench-fault-smoke bench-perf-smoke pilot-check
 	python3 scripts/test_evaluate.py
 	python3 scripts/evaluate.py
+
+.PHONY: rehearse-failures
+rehearse-failures: web-build verify-report evaluate db-test
+	$(GO) test -count=1 ./internal/operatorapi ./internal/proposal
+	python3 scripts/privacy.py
+	$(MAKE) db-smoke
+	node scripts/demo-lab-smoke.mjs

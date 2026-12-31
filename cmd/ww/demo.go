@@ -680,6 +680,11 @@ func (rt *demoRuntime) initOrResume(ctx context.Context, revAPass string) error 
 		if err := rt.refreshLiveReadOnly(ctx, true); err != nil {
 			return err
 		}
+		// A rolled-back journal can contain a previously consumed approval.
+		// No independent epoch authority exists in the local demo.
+		if !rt.live.Claimed && rt.live.State != "DENIED" && rt.live.State != "EXPIRED" {
+			return errors.New("quarantined retained authority: reconcile target offline and start a fresh project")
+		}
 		return nil
 	}
 
@@ -767,7 +772,7 @@ func (rt *demoRuntime) refreshLiveReadOnly(ctx context.Context, resumed bool) er
 func (rt *demoRuntime) stepLiveDispatch(ctx context.Context) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.live.Claimed || rt.live.State == "DENIED" || rt.live.State == "EXPIRED" ||
+	if rt.mode != "fresh" || rt.live.Claimed || rt.live.State == "DENIED" || rt.live.State == "EXPIRED" ||
 		rt.live.State == "CONFIRMED" || rt.live.State == "CONFLICT" || rt.live.State == "UNKNOWN" || rt.live.State == "NO_EFFECT" {
 		return
 	}
@@ -883,13 +888,13 @@ func (rt *demoRuntime) statusSnapshot() demoStatusPayload {
 	cases := make([]demoCaseRecord, len(rt.cases))
 	copy(cases, rt.cases)
 	return demoStatusPayload{
-		Schema:    "ww.demo-status.v1",
-		Mode:      rt.mode,
-		Workspace: demoWorkspace,
-		Boundary:  "Synthetic tickets · scripted MCP agent · manual human approval required for ww18-live-approval · zero external model calls",
-		Live:      rt.live,
-		Cases:     cases,
-		Mutation:  rt.mutSum,
+		Schema:         "ww.demo-status.v1",
+		Mode:           rt.mode,
+		Workspace:      demoWorkspace,
+		Boundary:       "Synthetic tickets · scripted MCP agent · manual human approval required for ww18-live-approval · zero external model calls",
+		Live:           rt.live,
+		Cases:          cases,
+		Mutation:       rt.mutSum,
 		TokenFilesHint: "Read one-time reviewer tokens locally from .local/demo-lab/<project>/state/enroll-a.token (or enroll-b.token). Tokens never appear in URLs or logs.",
 		EmbeddedSamples: []demoEmbeddedLink{
 			{Label: "Embedded masked-internal seq 6", Href: "/timeline.html#stream=9f71af46-8037-4c67-80eb-e906cd44cc89&op=61b507f7-4caf-434d-b7c1-5522c798e18e&seq=6"},

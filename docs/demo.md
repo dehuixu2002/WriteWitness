@@ -60,7 +60,7 @@ curl -fsS http://127.0.0.1:18080/demo/exports/before.json | bin/ww replay
   ```sh
   make demo-lab-stop
   ```
-  Starting again with `make demo-lab` reports `mode: resumed`, keeps the exact same operation IDs, streams, versions, and grader counts without reseeding or resending any claimed write, and writes fresh one-time `enroll-a.token` / `enroll-b.token` files.
+  After a completed operation, starting again with `make demo-lab` reports `mode: resumed`, keeps the exact same operation IDs, streams, versions, and grader counts without reseeding or resending any claimed write, and writes fresh one-time `enroll-a.token` / `enroll-b.token` files.
 - **Explicit scoped reset (deletes only this labeled demo project, volume, and `.local/demo-lab/<project>/`)**:
   ```sh
   make demo-lab-reset
@@ -85,7 +85,7 @@ Open `web/dist-timeline/timeline.html` directly in a browser to inspect embedded
 - [ ] `WW_DEMO_PROJECT=ww-demo-lab sh scripts/demo-lab.sh inspect-ports` shows `postgres: {"5432/tcp":null}` (zero host DB ports) and `demo` bound solely to `127.0.0.1:18080`.
 - [ ] `enroll-a.token` and `enroll-b.token` are mode `0600` and do not appear in URLs, logs, `/demo`, or `/demo/status`.
 - [ ] `ww18-live-approval` starts `PENDING v1` and transitions only after explicit human approval in `/operator.html#run=ww18-live-approval`.
-- [ ] Stopping and restarting preserves volume state (`mode: resumed`) with unchanged operation IDs, heads, and effects. Note: after a restart, `calls` shows `cached` (from prior manifest) or `unknown` (if manifest missing/mismatched) rather than pretending to be an independent post-restart RPC counter; PostgreSQL remains authoritative for persisted effects.
+- [ ] Stopping and restarting after completion preserves volume state (`mode: resumed`) with unchanged operation IDs, heads, and effects. Note: after a restart, `calls` shows `cached` (from prior manifest) or `unknown` (if manifest missing/mismatched) rather than pretending to be an independent post-restart RPC counter; PostgreSQL remains authoritative for persisted effects.
 - [ ] All 6 exported journals pass `bin/ww replay`.
 - [ ] `timeline.html` and `report.html` serve with `Content-Security-Policy: ... connect-src 'none'`.
 
@@ -108,3 +108,5 @@ node scripts/demo-lab-smoke.mjs
 ```
 
 Runs port-conflict refusal, foreign-volume reset refusal, fresh launch #1 (live approval, stale `412`, `6/6` `bin/ww replay`, CSP and token-leak checks), retained-volume restart (`mode: resumed`, zero duplicate seeds/resends), and fresh launch #2 on isolated temporary project names and ports.
+
+Retained pending or approved work is quarantined on restart. Follow the [restore procedure](failures.md) before starting another project.

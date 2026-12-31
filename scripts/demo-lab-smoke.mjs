@@ -291,6 +291,18 @@ async function main() {
     assert.equal(detail.visibility, "internal")
     assert.equal(detail.body, "Reviewed")
 
+    // Hold the old journal in process memory only. Never copy target state.
+    const service = (name) => {
+      const ids = execFileSync("docker", ["ps", "-q",
+        "--filter", "label=com.writewitness.demo=true",
+        "--filter", `label=com.docker.compose.project=${projA}`,
+        "--filter", `label=com.docker.compose.service=${name}`], {encoding:"utf8"}).trim()
+      assert.match(ids, /^[a-f0-9]{12}$/)
+      return ids
+    }
+    const db = (command, input) => execFileSync("docker", ["exec", "-i", service("postgres"),
+      "sh", "-ec", 'export PGPASSWORD="$POSTGRES_PASSWORD"\n' + command], { input, maxBuffer: 8*1024*1024 })
+    const pendingDump = db("pg_dump -U ww_owner -Fc ww_journal")
     // Approve once with review_a, reject stale with review_b -> 412.
     const decA = await fetchText(baseA, `/api/v1/operations/${status1.live.operation}/decision`, {
       method: "POST",
@@ -390,6 +402,20 @@ async function main() {
     recordCheck("retainedRestartMissingManifestUnknownCalls", true)
     console.log("PASS: retained-volume restart without manifest reports unknown calls/effects (no resend)")
 
+    // Restore only the old journal after a committed effect, while the app is stopped.
+    execFileSync("docker", ["stop", service("demo")])
+    db("pg_restore --exit-on-error --clean --if-exists -U ww_owner -d ww_journal", pendingDump)
+    const historical = db(`psql -U ww_owner -d ww_journal -Atc "SELECT state FROM journal.proposal_status WHERE handle='${settled.live.operation}'"`)
+    assert.equal(historical.toString().trim(), "PENDING")
+    const restore = runLauncher("up", projA, portA, true)
+    assert.notEqual(restore.status, 0)
+    const retired = execFileSync("docker", ["ps","-aq","--filter",`label=com.docker.compose.project=${projA}`,"--filter","label=com.docker.compose.service=demo"], {encoding:"utf8"}).trim()
+    const log = spawnSync("docker", ["logs",retired], {encoding:"utf8"})
+    assert.ok((log.stdout+log.stderr).includes("quarantined retained authority"))
+    const effects = db(`psql -U ww_owner -d ww_ticket -Atc "SELECT count(*) FROM target.changes WHERE operation_id='${settled.live.operation}'"`)
+    assert.equal(effects.toString().trim(),"1")
+    recordCheck("historicalJournalQuarantined",true)
+    console.log("PASS: restored pending journal quarantined, target remains at one effect")
     runLauncher("reset", projA, portA)
     startedA = false
     const goneVolA = execFileSync("docker", ["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${projA}`], { encoding: "utf8" }).trim()
