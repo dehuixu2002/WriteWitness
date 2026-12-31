@@ -337,6 +337,8 @@ The 6-minute target is a walkthrough schedule and has not been timed end-to-end 
 
 Run `make build && WW_CLI_BIN="$PWD/bin/ww" python3 scripts/required-tests.py`. The gate checks package and top-level test names against Go JSON run/pass events. Missing, duplicate, renamed, failed and skipped tests invalidate the gate. Subtest failures and skips also block it.
 
+The final inventory pins 39 tests across seven packages, including the replay lifetime, malformed ledger, microbenchmark and pilot controls. The subprocess helper is exercised by its parent rather than counted as a separate check. The disposable Compose and guest launchers also require one explicit TestPostgresProposal pass. A compiled Go test binary can return zero for a filter that selected no tests.
+
 ### WW-20 replay boundary
 
 A write proposal, approval and execution need a trusted synthetic fixture payloadId identifying exact content, alongside byte length and revision. Historical v1 facts without this binding are NOT_EVALUABLE. A decision is final for a task/slot. Repeats cannot refresh expiry, conflicting decisions are refused and revocation is terminal. Replay issues no grant outside the simulator.
@@ -351,9 +353,11 @@ Separately, `make db-smoke` exercised six PostgreSQL 17 operations on a fresh Co
 
 `make bench-perf` counts the same schedule as full execution. 270 primary cells plus 18 anchors at 75 s give 21,600 s before overhead. Only `bin/ww perf --mode full --confirm-long` starts it. Smoke runs 14 cells (7 offered per cell). A closed journal now produces invalid/2 and unavailable rates in `python3 scripts/perf-negative.py`.
 
-`make bench-reduced` ran 20 in-process cells on Apple M5 darwin/arm64, Go 1.27.5, 256 bytes, 8 workers, 100 ms warmup, 1 s offered load, two opposite orders. Full verification at 50/s completed 50/50 twice (p95 8.31 and 8.57 ms). At 500/s it completed 200/500 and 196/500 with queue pressure, 132.39 and 132.29 completions/s including drain. These are descriptive local fsync results. The JSON includes per-cell CPU, process high-water RSS, lock and queue delays. No connection pool exists here. Pass means valid accounting, not capacity certification.
+Historical pre-readback measurements from WW-23 follow. `make bench-reduced` ran 20 in-process cells on Apple M5 darwin/arm64, Go 1.27.5, 256 bytes, 8 workers, 100 ms warmup, 1 s offered load, two opposite orders. Full verification at 50/s completed 50/50 twice (p95 8.31 and 8.57 ms). At 500/s it completed 200/500 and 196/500 with queue pressure, 132.39 and 132.29 completions/s including drain. These are descriptive local fsync results. The JSON includes per-cell CPU, process high-water RSS, lock and queue delays. No connection pool exists here. Pass means valid accounting, not capacity certification.
 
 `make bench-pg` ran a separate Docker PostgreSQL 17.12 single-client pgbench insert control with synchronous commit and fsync enabled. It processed and verified 100/100 rows (256 bytes), 0 failed, 0.114 ms average, 0.822 ms initial connection. This measures a bare SQL insert in a disposable container, without gateway, WAL instrumentation or production traffic.
+
+The full verification micro-harness now reads the stored fixture body under the target lock. Warmup state is cleared before measurement. The compiled overlay in `python3 scripts/perf-negative.py` changes only measured writes and requires all three verification smoke cells to reject the mismatch. Counts from earlier revisions do not establish that this readback ran. Export also rejects a passing report with inconsistent request accounting.
 
 ### WW-24 ledger format
 
@@ -362,5 +366,3 @@ Only a new path can initialize a v2 ledger. The decoder accepts canonical writer
 ### WW-28 clean installation
 
 On macOS arm64, a staged source export of the WW-27 application used empty Go module and build caches, no existing node_modules, an empty project database and an environment allowlist. Host tools and the cached postgres:17 image were reused. `sh scripts/clean-install.sh` exercised Go, race, npm builds, PGlite, scripted acceptance and refusal, 120 file trials, live TypeScript and PostgreSQL. Concurrent demo starts exhausted space on the local Docker disk. After scoped cleanup, rerunning the last command `node scripts/demo-lab-smoke.mjs` alone passed both fresh starts, replay, rollback quarantine and cleanup. Serialize local Docker runs on constrained engines. A clean source install does not establish public redistribution rights.
-
-The full verification micro-harness now reads the stored fixture body under the target lock. Warmup state is cleared before measurement. The compiled overlay in `python3 scripts/perf-negative.py` changes only measured writes and requires all three verification smoke cells to reject the mismatch. Counts from earlier revisions do not establish that this readback ran. Export also rejects a passing report with inconsistent request accounting.

@@ -113,11 +113,16 @@ expect_sql_denied "$background_key" service_background ww_ticket "SELECT lab_api
 expect_sql_denied "$fixture_key" service_fixture ww_ticket "SELECT lab_api.append_background_change('00000000-0000-0000-0000-000000000011','status.changed','T-42','internal',NULL);"
 echo "PASS: scoped controller, background and observer separation"
 
-# Only the disposable Linux image contains this cross-compiled integration test.
-if [ -x ../bin/proposal.test ]; then
-  env -i PATH="$PATH" LC_ALL=C PGHOST="$PGHOST" PGPORT="$PGPORT" \
+# Require the named test even if the runner exits zero on an empty match.
+test_binary=${WW_DISPATCH_TEST:-../bin/proposal.test}
+if [ -x "$test_binary" ]; then
+  output=$(env -i PATH="$PATH" LC_ALL=C PGHOST="$PGHOST" PGPORT="$PGPORT" \
     PGUSER=service_gateway PGDATABASE=ww_journal PGPASSWORD="$gateway_key" \
-    ../bin/proposal.test -test.v -test.run '^TestPostgresProposal$'
+    "$test_binary" -test.v -test.run '^TestPostgresProposal$') || { echo "$output"; exit 1; }
+  echo "$output"
+  test "$(echo "$output" | grep -c '^--- PASS: TestPostgresProposal ')" -eq 1
+fi
+if [ -x ../bin/proposal.test ]; then
   env -i PATH="$PATH" LC_ALL=C PGHOST="$PGHOST" PGPASSWORD="$gateway_key" \
     ../bin/ww proposal-demo-db
 fi
@@ -125,7 +130,6 @@ fi
 . ./review-checks.sh
 
 # Only the test harness receives temporary credentials for the independent peers.
-test_binary=${WW_DISPATCH_TEST:-../bin/proposal.test}
 if [ -n "${WW_DISPATCH_TEST:-}" ] && [ ! -x "$test_binary" ]; then
   echo "Missing dispatch integration test" >&2
   exit 1

@@ -4,14 +4,59 @@ import subprocess
 import sys
 
 required = {
-    "hostcontract": ["TestRealStdioHostAdapterDiscoveryAndProtocolCheck",
-                     "TestSDKHostContractOperationsAAndBWithReconnect"],
-    "faultmatrix": ["TestFaultMatrixSixSubprocessBarriersSmoke",
-                    "TestFaultMatrixDetectsDuplicateSendDespiteSingleEffect", "TestEvidenceBounds", "TestCompiledRecoveryEvidence"],
-    "report": ["TestBuildOfficialPassConsistencyAndArtifacts",
-               "TestNegativeControlsFailAndInvalidExitCodes",
-               "TestExecutableVerifyReportThreeExitStatesViaOverlay",
-               "TestCompiledVerifierOverlaysClassifyAsFail"],
+    "report": [
+        "TestBuildOfficialPassConsistencyAndArtifacts",
+        "TestCompiledVerifierOverlaysClassifyAsFail",
+        "TestExecutableVerifyReportThreeExitStatesViaOverlay",
+        "TestNegativeControlsFailAndInvalidExitCodes",
+    ],
+    "policy": [
+        "TestAllRuleOrdersAndWriteFloor",
+        "TestDefaultDomain",
+        "TestInvalidPolicies",
+        "TestPolicyReplayDivergenceConditionalSuffixAndIndependentBranch",
+        "TestPolicyReplayIdenticalBaselineAndDeterminism",
+        "TestPolicyReplayMissingInputExpiryDuplicateRevisionAndInvalid",
+        "TestPolicyReplayTaskQuotaDependenciesAndPayloadBinding",
+        "TestReplayDecisionLifetime",
+        "TestReplayEqualLengthPayload",
+        "TestTrustedTicketReplacesDefault",
+    ],
+    "hostcontract": [
+        "TestRealStdioHostAdapterDiscoveryAndProtocolCheck",
+        "TestSDKHostContractOperationsAAndBWithReconnect",
+    ],
+    "faultmatrix": [
+        "TestCompiledRecoveryEvidence",
+        "TestEvidenceBounds",
+        "TestFaultMatrixDetectsDuplicateSendDespiteSingleEffect",
+        "TestFaultMatrixManifestReconcilesAndRepeatsDeterministically",
+        "TestFaultMatrixScoreBarrierRejectsSignalReplayAndMissingData",
+        "TestFaultMatrixSixSubprocessBarriersSmoke",
+    ],
+    "perf": [
+        "TestInvalidOptions",
+        "TestMicroFailures",
+        "TestPerfSmokeAccountingAndDescriptiveLabels",
+        "TestPerfUnwritableJournalFailsClosed",
+    ],
+    "budget": [
+        "TestBudgetCeilingRoundingOverflowAndInvalidPrice",
+        "TestBudgetCrossProcessRaceAndCorruptStateAndPersistRollback",
+        "TestBudgetDefaultDisabledEvenWithEnvKey",
+        "TestBudgetExactBoundaryConcurrentRaceAndParamMismatch",
+        "TestBudgetRestartLoweredLimitBlocksReserveAndPreReservedIssue",
+        "TestBudgetRestartNoAutoRefundDelayedConflictAndOverageFreeze",
+        "TestBudgetSettlesWithReservedPriceSnapshotNotNewConfigPrice",
+        "TestBudgetTwoInstancesShareFileAndBlockDoubleSpend",
+        "TestRejectMalformedExistingState",
+        "TestStaleWorkerAndStateLoss",
+    ],
+    "pilot": [
+        "TestLoopbackAndReplay",
+        "TestPilotLocalSkipPaidRefusalBudgetAndFaultClasses",
+        "TestPilotScriptedBaselineAndMinimizedTrace",
+    ],
 }
 expected = {("writewitness.local/ww/internal/" + p, t)
             for p, tests in required.items() for t in tests}
