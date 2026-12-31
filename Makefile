@@ -43,6 +43,7 @@ help:
 	@echo "make policy       List all hypothetical policy decisions"
 	@echo "make db-native  Test a disposable native PostgreSQL 17 cluster"
 	@echo "make db-smoke   Test a disposable PostgreSQL 17 Compose project"
+	@echo "make db-recovery   Add independent reader races and mixed recovery load"
 	@echo "make db-config  Validate optional Compose configuration without starting it"
 
 build:
@@ -210,3 +211,7 @@ pilot-local-evaluate: pilot-check pilot-local
 .PHONY: pilot-agent
 pilot-agent: build
 	python3 scripts/agent-matrix.py
+
+.PHONY: db-recovery
+db-recovery:
+	WW_RECOVERY_STUDY=1 sh db/smoke.sh

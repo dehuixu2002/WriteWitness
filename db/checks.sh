@@ -251,3 +251,16 @@ if [ -x "$operator_binary" ]; then
        FROM journal.proposal_status s WHERE s.handle='$ts_ack_op'::uuid;"
   fi
 fi
+
+if [ "${WW_RECOVERY_STUDY:-0}" = 1 ]; then
+  # One active scope per target database. Never widen the observer view.
+  for db in ww_mix1 ww_mix2 ww_mix3; do
+    owner postgres <<SQL
+CREATE DATABASE $db TEMPLATE ww_ticket;
+REVOKE ALL ON DATABASE $db FROM PUBLIC;
+GRANT CONNECT ON DATABASE $db TO ww_fixture, ww_observer, ww_grader, ww_controller;
+SQL
+    expect_connect_denied "$gateway_key" service_gateway "$db"
+  done
+  run_integration TestRecoveryStudy
+fi

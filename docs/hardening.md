@@ -7,3 +7,7 @@ Save `artifacts/perf-reduced/report.json` after each clean `make bench-reduced`.
 ## WW-23 local journal study
 
 See the [paired measurements and durability boundaries](journal-study.md) for the five-rate synthetic comparison.
+
+## WW-11 concurrent recovery
+
+Run `make db-recovery` for the [PostgreSQL recovery study](recovery-study.md), including late commits, independent reader races and mixed workloads.
