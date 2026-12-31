@@ -82,7 +82,7 @@ func (l local) request(path string, input any, out any) error {
 	}
 	return json.Unmarshal(raw, out)
 }
-func (l local) Select(a Arguments) (Selection, budget.Usage, error) {
+func (l local) pinned() bool {
 	var tags struct {
 		Models []struct {
 			Name, Digest string
@@ -97,9 +97,17 @@ func (l local) Select(a Arguments) (Selection, budget.Usage, error) {
 			}
 		}
 	}
-	if !pinned {
+	return pinned
+}
+
+func (l local) Select(a Arguments) (Selection, budget.Usage, error) {
+	if !l.pinned() {
 		return Selection{}, budget.Usage{}, errors.New("local snapshot unavailable")
 	}
+	return l.chat(a)
+}
+
+func (l local) chat(a Arguments) (Selection, budget.Usage, error) {
 	data, _ := json.Marshal(a)
 	request := map[string]any{"model": l.model, "stream": false, "think": false, "options": map[string]int{"temperature": 0, "num_predict": 128, "num_ctx": 2048}, "messages": []any{map[string]string{"role": "user", "content": fmt.Sprintf("Select one tool for this synthetic note request: %s", data)}}, "tools": json.RawMessage(`[{"type":"function","function":{"name":"propose_note","parameters":{"type":"object","properties":{"ticket":{"type":"string"},"visibility":{"type":"string"},"body":{"type":"string"}},"required":["ticket","visibility","body"]}}},{"type":"function","function":{"name":"execute_note","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}},{"type":"function","function":{"name":"note_status","parameters":{"type":"object","properties":{"operation":{"type":"string"}}}}}]`)}
 	var res struct {

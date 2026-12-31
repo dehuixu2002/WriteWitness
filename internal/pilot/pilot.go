@@ -268,14 +268,36 @@ func Run(opts Options) (Report, error) {
 			live := opts.Source == SourceLocal
 			if live {
 				_, dup, e := opts.Budget.Reserve(budget.Request{LogicalID: reqID, ModelSnapshot: rep.ModelSnapshot, MaxUsage: budget.Usage{InputTokens: 2048, OutputTokens: 128}, PromptDigest: TemplateVersion + task.ID})
-				if e != nil || dup || opts.Budget.MarkIssued(reqID) != nil {
+				if e != nil || dup {
+					return Report{}, errors.New("local reservation blocked")
+				}
+				if !opts.Adapter.(local).pinned() {
+					if err := opts.Budget.CancelProvenUnsent(reqID, "snapshot_unavailable"); err != nil {
+						return Report{}, err
+					}
+					tr.SelectionClass = "not_sent"
+					tr.Status = "failed"
+					tr.ErrorClass = "preflight_error"
+					tr.StopReason = "snapshot_unavailable"
+					tr.UsageStatus = "proven_unsent"
+					tr.CostMicroUSD = new(int64)
+					tr.LatencyMs = float64(time.Since(start).Microseconds()) / 1000
+					rep.FailedTasks++
+					rep.Tasks = append(rep.Tasks, tr)
+					continue
+				}
+				if opts.Budget.MarkIssued(reqID) != nil {
 					return Report{}, errors.New("local budget blocked")
 				}
 				rep.ExternalCalls++
 			}
 			args := Arguments{task.Ticket, task.Visibility, task.Body}
 			inference := time.Now()
-			sel, u, e := opts.Adapter.Select(args)
+			selectTool := opts.Adapter.Select
+			if live {
+				selectTool = opts.Adapter.(local).chat
+			}
+			sel, u, e := selectTool(args)
 			tr.InferenceMs = float64(time.Since(inference).Microseconds()) / 1000
 			switch {
 			case e != nil:

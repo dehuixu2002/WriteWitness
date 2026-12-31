@@ -57,3 +57,35 @@ func TestToolEnvelope(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsentSnapshotAccounting(t *testing.T) {
+	for _, issued := range []bool{false, true} {
+		t.Run(fmt.Sprint(issued), func(t *testing.T) {
+			var chats int
+			digest := strings.Repeat("a", 64)
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/tags" {
+					name := "other"
+					if issued {
+						name = "test"
+					}
+					fmt.Fprintf(w, `{"models":[{"name":"%s","digest":"%s"}]}`, name, digest)
+					return
+				}
+				chats++
+				http.Error(w, "unavailable", 503)
+			}))
+			defer s.Close()
+			a := local{"test", digest, s.URL}
+			l, _ := PilotLedger(a)
+			rep, err := Run(Options{Source: SourceLocal, Adapter: a, Budget: l})
+			want := 0
+			if issued {
+				want = 5
+			}
+			if err != nil || chats != want || rep.ExternalCalls != want || rep.UnknownCostCount != want || l.Snapshot().ActiveCalls != want || rep.FailedTasks != 5 {
+				t.Fatalf("issued=%v actual=%d recorded=%d active=%d unknown=%d err=%v", issued, chats, rep.ExternalCalls, l.Snapshot().ActiveCalls, rep.UnknownCostCount, err)
+			}
+		})
+	}
+}

@@ -201,3 +201,7 @@ candidate:
 .PHONY: host-lab host-lab-stop host-lab-reset
 host-lab host-lab-stop host-lab-reset:
 	WW_HOST_PROFILE=persistent WW_DEMO_PROJECT=ww-host-private WW_DEMO_PORT=18089 sh scripts/demo-lab.sh $(if $(filter host-lab,$@),up,$(subst host-lab-,,$@))
+
+.PHONY: pilot-local-evaluate
+pilot-local-evaluate: pilot-check pilot-local
+	python3 scripts/pilot-compare.py

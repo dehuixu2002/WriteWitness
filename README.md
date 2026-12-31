@@ -50,7 +50,8 @@ The launcher fixes the subject, task and contract. Explicit denial wins. A separ
 | Blinded mutation suite | 28/28 exact matches, 0 surviving controls | 2 weak baselines and 6 mutations |
 | PostgreSQL race | 1 target call, 1 note | 32 competing sessions on one operation |
 | PostgreSQL gateway termination | 6 cuts, 0 redispatches | Separate from 120 durable-file trials |
-| Scripted pilot | 2 completed, 3 blocked | Live model untested |
+| Scripted pilot | 2 completed, 3 blocked | Scripted control only |
+| [Local Qwen pilot](docs/local-pilot.md) | 5/5 exact proposals per round | Two rounds, first tool only |
 
 The [evaluation protocol](docs/evaluation.md) separates physical truth from what evidence can prove. In the frozen suite 30 of 100 violating nonempty effects could not be classified as conflicts from the available projection. All 70 provable conflicts were detected. Use `make bench-reduced` to compare five interleaved local modes under fixed offered load. Use `make bench-pg` for the separate SQL insert anchor. The [measurements](docs/validation.md) describe these fixtures only. Production capacity, arbitrary rollback detection and real-world user outcomes remain unverified.
 
