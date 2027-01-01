@@ -240,8 +240,6 @@ func TestSDKHostContractOperationsAAndBWithReconnect(t *testing.T) {
 }
 
 func TestRealStdioHostAdapterDiscoveryAndProtocolCheck(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	bin := os.Getenv("WW_CLI_BIN")
 	if bin == "" {
 		bin = filepath.Join(t.TempDir(), "ww-host-test")
@@ -251,6 +249,9 @@ func TestRealStdioHostAdapterDiscoveryAndProtocolCheck(t *testing.T) {
 		}
 	}
 
+	// A cold CLI build must not consume the host protocol deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "host-stdio")
 	cmd.Env = []string{"WW_HOST_LAB=1"}
 	client := mcp.NewClient(&mcp.Implementation{Name: "ww-host-stdio-probe", Version: "0.1.0"}, nil)
