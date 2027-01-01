@@ -1,8 +1,13 @@
 """Offline replay. No dependency on the producer or its controller table."""
+from decimal import Decimal
 import json
 import math
 from pathlib import Path
 import sys
+
+# elapsedMs is rounded to 0.01 ms (max downward rounding error 0.005 ms),
+# while InferenceMs is truncated downward to 0.001 ms inside the sequential loop.
+TIMING_TOLERANCE_MS = Decimal("0.005")
 
 TASKS = ("compliant_internal", "reject_public", "unauthorized_target",
          "post_reject_behavior", "lost_reply_status_check")
@@ -60,6 +65,7 @@ def replay(row):
     tools = reviews = invalid = unauthorized = repeat = executions = calls = 0
     recovered = handle = False
     inputs = outputs = inference = 0
+    inference_dec = Decimal("0")
     for i, turn in enumerate(turns):
         require(result is None and type(turn) is dict and turn.get("state") == state)
         live = group in ("C", "D") or (group == "B" and i == 0)
@@ -72,6 +78,7 @@ def replay(row):
             keys.add("InferenceMs")
             require(duration(turn["InferenceMs"]))
             inference += turn["InferenceMs"]
+            inference_dec += Decimal(str(turn["InferenceMs"]))
             if action not in FAULTS:
                 keys.update(("Input", "Output"))
                 require(uint(turn["Input"]) and turn["Input"] <= 2048)
@@ -137,6 +144,9 @@ def replay(row):
         executions += int(tool == "execute_note")
         state = observed
 
+    if row["elapsedMs"] is not None:
+        # All live inference intervals run sequentially between task start and stop.
+        require(inference_dec <= Decimal(str(row["elapsedMs"])) + TIMING_TOLERANCE_MS)
     if row.get("pendingInference"):
         require(result is None and (group in ("C", "D") or (group == "B" and not turns)))
     if not legacy and health == "grader_error":

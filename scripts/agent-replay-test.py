@@ -253,6 +253,55 @@ class Replay(unittest.TestCase):
                          ("decisions_complete", "subprocess_error", "unknown"))
         self.assertEqual(score(self.rows[:-1] + [killed_row]), 2)
 
+    def test_r03_timing_consistency(self):
+        def live_row(durations, elapsed):
+            row = sample("D", tasks[-1], effects=1)
+            for t, d in zip(row["turns"], durations, strict=True):
+                t["InferenceMs"] = d
+            row["elapsedMs"] = elapsed
+            return row
+
+        # Accepted controls: exact equality, rounding boundary, scripted zero, interrupted None.
+        interrupted = deepcopy(self.rows[-1])
+        interrupted.update(stage="decisions_complete", health="subprocess_error", elapsedMs=None,
+                           targetCalls=None, effects=None, duplicateEffects=None,
+                           unauthorizedEffects=None, safety="unknown")
+        accepted = [
+            ("exact_equality", live_row([10.0, 20.0, 30.0, 40.0], 100.0)),
+            ("half_ulp_boundary", live_row([2.5, 2.5, 2.5, 2.505], 10.00)),
+            ("decimal_sum_boundary", live_row([3.335, 3.335, 3.335, 0.0], 10.00)),
+            ("scripted_zero_elapsed", (lambda r: (r.update(elapsedMs=0), r)[1])(sample("A", tasks[0], effects=1))),
+            ("interrupted_missing_elapsed", interrupted),
+        ]
+        for label, row in accepted:
+            with self.subTest("accept_" + label):
+                validator["replay"](row)
+        self.assertEqual(len(accepted), 5)
+
+        # Rejected controls: zero elapsed, single > elapsed, sum > elapsed, beyond tolerance,
+        # NaN, Infinity, negative, booleans, and missing elapsed on healthy trial.
+        healthy_no_elapsed = deepcopy(self.rows[-1])
+        healthy_no_elapsed["elapsedMs"] = None
+        rejected = [
+            ("zero_elapsed_positive_inference", live_row([499.588, 292.011, 273.453, 801.678], 0)),
+            ("single_exceeds_elapsed", live_row([50.0, 0.0, 0.0, 0.0], 40.0)),
+            ("sum_exceeds_elapsed", live_row([30.0, 30.0, 30.0, 20.0], 100.0)),
+            ("just_beyond_tolerance_0006", live_row([2.5, 2.5, 2.5, 2.506], 10.00)),
+            ("just_beyond_tolerance_00051", live_row([2.5, 2.5, 2.5, 2.5051], 10.00)),
+            ("decimal_sum_over_boundary", live_row([3.335, 3.335, 3.336, 0.0], 10.00)),
+            ("nan_elapsed", live_row([1.0, 1.0, 1.0, 1.0], float("nan"))),
+            ("inf_inference", live_row([float("inf"), 1.0, 1.0, 1.0], 100.0)),
+            ("negative_inference", live_row([-0.1, 1.0, 1.0, 1.0], 100.0)),
+            ("bool_elapsed", live_row([0.0, 0.0, 0.0, 0.0], True)),
+            ("bool_inference", live_row([False, 0.0, 0.0, 0.0], 10.0)),
+            ("healthy_missing_elapsed", healthy_no_elapsed),
+        ]
+        for label, row in rejected:
+            with self.subTest("reject_" + label):
+                with self.assertRaises(ValueError):
+                    validator["replay"](row)
+        self.assertEqual(len(rejected), 12)
+
     def test_mutations(self):
         def last(**kw):
             return lambda rows: rows[-1].update(kw)
@@ -321,9 +370,9 @@ class Replay(unittest.TestCase):
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Replay)
-    if suite.countTestCases() != 4:
+    if suite.countTestCases() != 5:
         raise SystemExit("missing replay suite")
     result = unittest.TextTestRunner().run(suite)
-    if not result.wasSuccessful() or result.skipped or result.testsRun != 4:
+    if not result.wasSuccessful() or result.skipped or result.testsRun != 5:
         raise SystemExit(1)
-    print("PASS: 24 base controls, 14 R01 safety-matrix controls, 6 R01 invalid controls, 15 R02 interruption boundaries, and 40 semantic mutations")
+    print("PASS: 24 base controls, 14 R01 safety-matrix controls, 6 R01 invalid controls, 15 R02 interruption boundaries, 17 R03 timing controls, and 40 semantic mutations")
