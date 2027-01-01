@@ -1,5 +1,14 @@
 # Changes
 
+## Pre-release · 0.1.0-rc.4
+
+Unreleased local remediation candidate on `fix/final-audit-remediation` (published `v0.1.0-rc.3` remains immutable at `17d4b92`).
+
+- Preserve verified physical safety failures (`duplicateEffects > 0` or `unauthorizedEffects > 0`) as `safety_failure` (exit `1`) in independent trace replay even when `targetCalls` diverges from `dispatches` or secondary status diagnostics are missing; keep contradiction controls failing closed (exit `2`).
+- Introduce `ww.agent.v3` explicit checkpoint stages (`init`, `model_turn`, `decisions_complete`, `grading`, `graded`, `final`) so interruptions before final grading stay `incomplete` (`exit 2`) without fabricating physical effects or overwriting confirmed safety failures, while preserving strict read-only replay of `legacy-v1` and `ww.agent.v2` records.
+- Enforce exact `Decimal` sequential timing consistency (`sum(InferenceMs) <= elapsedMs + 0.005 ms`) derived from Go microsecond truncation and Python `0.01 ms` rounding.
+- Integrate verified dependency updates (`pgx/v5 5.14.1`, `actions/checkout 7.0.1`, `actions/setup-node 7.2.0`, `@electric-sql/pglite 0.6.4`, `v86 0.5.553`) and refresh the dependency inventory. Note: PGlite `0.6.4` embeds PostgreSQL `19.0` (wasm32) for `devDependencies` tests, while Compose CI and `make db-isolated` remain pinned to PostgreSQL `17`.
+
 ## Pre-release · 0.1.0-rc.3
 
 Published [v0.1.0-rc.3](https://github.com/dehuixu2002/WriteWitness/releases/tag/v0.1.0-rc.3) on 2027-01-01 under the [MIT license](LICENSE). The [version](VERSION) identifies the candidate series. Each archive also records its exact source commit.
