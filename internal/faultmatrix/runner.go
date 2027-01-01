@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
 	"io"
 	"os"
 	"os/exec"
@@ -17,9 +18,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"writewitness.local/ww/internal/strictjson"
 
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 var BarrierNames = []string{

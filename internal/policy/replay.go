@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"writewitness.local/ww/internal/strictjson"
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
 )
 
 const FactsSchema = "ww.policy-facts.v1"

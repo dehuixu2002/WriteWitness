@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dehuixu2002/WriteWitness/internal/readback"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"writewitness.local/ww/internal/readback"
-	"writewitness.local/ww/internal/verify"
 )
 
 func freshWindow(t *testing.T, ctx context.Context, controller, observer *pgx.Conn, op string, mask bool) (string, readback.Window) {

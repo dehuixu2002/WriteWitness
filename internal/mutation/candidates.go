@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 // DefaultCandidates returns the reference verifier alongside weak baselines and

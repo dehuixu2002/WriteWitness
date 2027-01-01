@@ -14,6 +14,14 @@ class Candidate(unittest.TestCase):
             self.assertRaises(SystemExit,hygiene.check,name,b"")
         self.assertRaises(SystemExit,hygiene.check,"data",b"\x00")
 
+    def test_only_reviewed_screenshots(self):
+        for name in hygiene.screenshots:
+            data = Path(name).read_bytes()
+            hygiene.check(name, data)
+            self.assertRaises(SystemExit, hygiene.check, name, data+b"x")
+            self.assertRaises(SystemExit, hygiene.check, "docs/other.png", data)
+            self.assertRaises(SystemExit, hygiene.check, name, b"text")
+
     def test_stale_or_partial_evidence(self):
         rep = dict(status="pass", mode="full", schema="ww.fault-matrix.v1", exitCode=0, sourceSha="revision", dirtyTree=False, barrierPassed=120)
         self.assertRaises(ValueError,candidate.check_report,dict(rep,barriers=[]),"revision","fault-matrix-full")
@@ -39,13 +47,27 @@ class Candidate(unittest.TestCase):
 
     def test_version(self):
         version = Path("VERSION").read_bytes()
-        self.assertEqual(version, b"0.1.0-rc.3\n")
+        self.assertEqual(candidate.label(version, "a"*40), version.decode().strip()+"-aaaaaaaaaaaa")
+        version = b"0.1.0-rc.3\n"
         self.assertEqual(candidate.label(version, "a"*40), "0.1.0-rc.3-aaaaaaaaaaaa")
         for bad in (b"../x", b"/tmp/x", b"v0.1.0-rc.3\n", b"0.1.0-rc.03\n",
-                    b"0.1.0-rc.0\n", version*2, b"1.0.0\n", version+b"/x"):
+                    b"0.1.0-rc.0\n", version*2, b"01.0.0\n", version+b"/x"):
             self.assertRaises(ValueError, candidate.label, bad, "a"*40)
         for bad in ("", "a"*12, "G"*40, "a"*39+"/"):
             self.assertRaises(ValueError, candidate.label, version, bad)
+
+    def test_stable_release(self):
+        version = b"0.1.0\n"
+        sha = "a"*40
+        self.assertEqual(candidate.label(version, sha), "0.1.0-aaaaaaaaaaaa")
+        notes = candidate.release_notes("v0.1.0", version, sha)
+        for path in ("README.md#quick-start", "docs/candidate.md", "CHANGELOG.md"):
+            self.assertIn("https://github.com/dehuixu2002/WriteWitness/blob/v0.1.0/"+path, notes)
+        self.assertIn("github.com/dehuixu2002/WriteWitness/cmd/ww@v0.1.0", notes)
+        self.assertIn(sha, notes)
+        for tag in ("v0.1.1", "main", "v0.1.0-rc.3", "v0.1.0/extra"):
+            self.assertRaises(ValueError, candidate.release_notes, tag, version, sha)
+        self.assertRaises(ValueError, candidate.release_notes, "v0.1.0-rc.3", b"0.1.0-rc.3\n", sha)
 
     def test_reviewed_tree(self):
         names = ("VERSION", "LICENSE", "CHANGELOG.md", "Makefile", "README.md",
@@ -57,7 +79,7 @@ class Candidate(unittest.TestCase):
         sha = "b"*40
         version = candidate.label(files["VERSION"], sha)
         path = Path("WriteWitness-"+version+".tar.gz")
-        freeze = dict(source=sha, version=version, scope="unreleased synthetic lab",
+        freeze = dict(source=sha, version=version, scope="synthetic lab",
                       **candidate.bindings(files))
         seen = {k:candidate.digest(v) for k,v in files.items()}
         seen["CANDIDATE.json"] = "fixture"

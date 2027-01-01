@@ -14,7 +14,7 @@ import (
 	"regexp"
 	"strings"
 
-	"writewitness.local/ww/internal/mutation"
+	"github.com/dehuixu2002/WriteWitness/internal/mutation"
 )
 
 const (

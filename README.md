@@ -7,6 +7,12 @@
 
 Two tools both return `accepted` for an internal note on T-42. One posts it publicly. A third writes the correct note but loses the reply. Trusting success misses the privacy violation. Retrying after silence can duplicate the note.
 
+[Quick start](#quick-start) · [Interactive demo](docs/demo.md) · [Documentation](docs/README.md)
+
+![Operator Console showing a pending internal note on T-42, the exact text and separate Approve once and Reject controls](docs/images/approval.png)
+
+*Operator Console in the disposable demo. The reviewer can inspect the exact note before granting one write.*
+
 ## What the experiments show
 
 | Experiment | Observations | Limits |
@@ -66,6 +72,18 @@ The launcher fixes identity, task and contract. Explicit denial wins. The review
 
 ## Quick start
 
+### Install just the CLI
+
+With Go 1.25 or newer, install the current development revision from the public module path.
+
+```sh
+go install github.com/dehuixu2002/WriteWitness/cmd/ww@main
+```
+
+The executable is named `ww`. Use a checkout for the fixtures, web apps and Docker labs. Tags through RC3 predate the module migration. Once a stable release is available, replace `@main` with its tag.
+
+### Run the regression suite
+
 On macOS arm64 or Linux x86-64 use Go (tested with 1.27.5), Make, Python 3.10+, Node 24+ and npm. First setup downloads dependencies. Run from the repository root without model credentials.
 
 ```sh
@@ -80,6 +98,10 @@ Expect the mutation suite to pass and the last command to report `CONFLICT` with
 ### Interactive demo
 
 Add Docker Compose v2 and OpenSSL. Run `make demo-lab` and open [the console](http://127.0.0.1:18080/) in two separate browser profiles. Follow the [enrollment steps](docs/demo.md), review the exact proposal and inspect the exported journal in Evidence Timeline. Use `make demo-lab-stop` to retain the volume or `make demo-lab-reset` to delete the disposable lab. Restart quarantines pending work.
+
+![Evidence Timeline showing six recorded events from proposal through approval, a dispatch claim, readback and a confirmed verdict](docs/images/timeline.png)
+
+*The offline timeline displays the six recorded events from the same synthetic run. Full identifiers are hidden in both screenshots.*
 
 ### Optional host and local model
 

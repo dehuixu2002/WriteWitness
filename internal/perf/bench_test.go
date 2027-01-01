@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"writewitness.local/ww/internal/perf"
-	"writewitness.local/ww/internal/policy"
+	"github.com/dehuixu2002/WriteWitness/internal/perf"
+	"github.com/dehuixu2002/WriteWitness/internal/policy"
 )
 
 func TestPerfSmokeAccountingAndDescriptiveLabels(t *testing.T) {

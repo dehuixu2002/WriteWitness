@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 func read(t *testing.T, name string) []byte {

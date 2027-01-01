@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"writewitness.local/ww/internal/budget"
-	"writewitness.local/ww/internal/pilot"
+	"github.com/dehuixu2002/WriteWitness/internal/budget"
+	"github.com/dehuixu2002/WriteWitness/internal/pilot"
 )
 
 func TestPilotScriptedBaselineAndMinimizedTrace(t *testing.T) {

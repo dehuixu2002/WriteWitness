@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"writewitness.local/ww/internal/budget"
+	"github.com/dehuixu2002/WriteWitness/internal/budget"
 )
 
 func syntheticPrice(now time.Time) budget.PriceSnapshot {

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"writewitness.local/ww/internal/verify"
 )
 
 type Run struct {

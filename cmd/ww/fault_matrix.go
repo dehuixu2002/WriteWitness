@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"writewitness.local/ww/internal/faultmatrix"
+	"github.com/dehuixu2002/WriteWitness/internal/faultmatrix"
 )
 
 func gitMeta() (string, bool) {

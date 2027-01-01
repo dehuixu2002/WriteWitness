@@ -9,14 +9,14 @@ import (
 	"os"
 	"time"
 
-	"writewitness.local/ww/internal/faultmatrix"
-	"writewitness.local/ww/internal/lab"
-	"writewitness.local/ww/internal/mutation"
-	"writewitness.local/ww/internal/pilot"
-	"writewitness.local/ww/internal/policy"
-	"writewitness.local/ww/internal/proposal"
-	"writewitness.local/ww/internal/strictjson"
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/faultmatrix"
+	"github.com/dehuixu2002/WriteWitness/internal/lab"
+	"github.com/dehuixu2002/WriteWitness/internal/mutation"
+	"github.com/dehuixu2002/WriteWitness/internal/pilot"
+	"github.com/dehuixu2002/WriteWitness/internal/policy"
+	"github.com/dehuixu2002/WriteWitness/internal/proposal"
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 func run(args []string, in io.Reader, out io.Writer) error {

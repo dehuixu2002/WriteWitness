@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 func strPtr(s string) *string { return &s }

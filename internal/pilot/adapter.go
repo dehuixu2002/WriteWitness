@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"writewitness.local/ww/internal/budget"
-	"writewitness.local/ww/internal/strictjson"
+	"github.com/dehuixu2002/WriteWitness/internal/budget"
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
 )
 
 // The adapter sees only synthetic arguments. Decisions and expected outcomes stay local.

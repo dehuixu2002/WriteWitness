@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"writewitness.local/ww/internal/strictjson"
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
 )
 
 const (

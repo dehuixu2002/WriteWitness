@@ -58,7 +58,7 @@ required = {
         "TestPilotScriptedBaselineAndMinimizedTrace",
     ],
 }
-expected = {("writewitness.local/ww/internal/" + p, t)
+expected = {("github.com/dehuixu2002/WriteWitness/internal/" + p, t)
             for p, tests in required.items() for t in tests}
 
 

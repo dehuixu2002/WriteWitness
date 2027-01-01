@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"writewitness.local/ww/internal/faultmatrix"
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/faultmatrix"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 func buildWW(t *testing.T, overlay string) string {

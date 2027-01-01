@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 const (

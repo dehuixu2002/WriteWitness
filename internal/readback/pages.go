@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strconv"
 
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 // PageBudget bounds pagination, deduplication and byte consumption when

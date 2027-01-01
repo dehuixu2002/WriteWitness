@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 	"github.com/jackc/pgx/v5"
-	"writewitness.local/ww/internal/verify"
 )
 
 var ErrBaseline = errors.New("target baseline unavailable")

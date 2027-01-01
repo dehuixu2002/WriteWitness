@@ -6,8 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
 	"github.com/jackc/pgx/v5"
-	"writewitness.local/ww/internal/strictjson"
 )
 
 // ReviewCard is private to the separately authenticated reviewer. None of

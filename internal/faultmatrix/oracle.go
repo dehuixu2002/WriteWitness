@@ -4,9 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 	"sort"
 	"strings"
-	"writewitness.local/ww/internal/verify"
 )
 
 // The scorer gets fingerprints and truth only after predictions have been saved.

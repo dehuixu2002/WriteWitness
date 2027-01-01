@@ -13,14 +13,14 @@ makefile = (root / "Makefile").read_text()
 overview = (root / "README.md").read_text()
 links = 0
 commands = set()
-for page in ("README.md", "docs/commands.md"):
+for page in ("README.md", "docs/commands.md", "docs/README.md"):
     path = root / page
     body = path.read_text()
     for url in re.findall(r'\]\(([^)]+)\)', body):
         if url.startswith(("http:", "https:")):
             continue
         name, _, fragment = url.partition("#")
-        target = (path.parent / name).resolve()
+        target = (path.parent / name).resolve() if name else path
         if not target.is_file() or (tracked is not None and
                                     str(target.relative_to(root)) not in tracked):
             raise SystemExit(f"{page}: missing {name}")
@@ -49,7 +49,8 @@ for item in ("```mermaid\nsequenceDiagram", "```mermaid\nflowchart",
 print(f"PASS {links} local links, {len(commands)} make targets, workflow and journal medians")
 
 # GitHub resolves relative release links differently from repository Markdown.
-tag = "v" + (root / "VERSION").read_text().strip()
+# The archived RC3 announcement stays pinned when VERSION advances.
+tag = "v0.1.0-rc.3"
 base = f"https://github.com/dehuixu2002/WriteWitness/blob/{tag}/"
 notes = (root / "docs/release-review.md").read_text().split("## WW-29", 1)[0]
 for target in ("README.md#quick-start", "docs/candidate.md"):

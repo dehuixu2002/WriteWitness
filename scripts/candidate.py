@@ -1,4 +1,4 @@
-"""Build or verify an unreleased source candidate. No publication or tag creation."""
+"""Build or verify a source candidate. No publication or tag creation."""
 import csv
 import re
 import hashlib
@@ -44,11 +44,25 @@ REPORTS = {"evaluation": ("cases.csv", "case,", 225),
 
 
 def label(version, sha):
-    if not re.fullmatch(rb"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}-rc\.[1-9][0-9]{0,5}\n", version):
+    if not re.fullmatch(rb"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}(?:-rc\.[1-9][0-9]{0,5})?\n", version):
         raise ValueError("invalid VERSION")
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("invalid source")
     return version.decode().strip() + "-" + sha[:12]
+
+
+def release_notes(tag, version, sha):
+    """Validate a stable tag and render links for the GitHub release page."""
+    label(version, sha)
+    if b"-rc." in version or tag != "v" + version.decode().strip():
+        raise ValueError("expected a stable tag matching VERSION")
+    module = "github.com/dehuixu2002/WriteWitness"
+    base = f"https://{module}/blob/{tag}"
+    return (f"WriteWitness {tag} verifies synthetic MCP writes against reviewed operations.\n\n"
+            f"Install the CLI with `go install {module}/cmd/ww@{tag}`.\n\n"
+            f"[Quick start]({base}/README.md#quick-start) · "
+            f"[Verification]({base}/docs/candidate.md) · "
+            f"[Changes]({base}/CHANGELOG.md)\n\nSource commit `{sha}`.\n")
 
 
 def bindings(files):
@@ -63,7 +77,7 @@ def verify_source(path, seen, freeze, sha, files):
     version = label(files["VERSION"], sha)
     if (path.name != "WriteWitness-" + version + ".tar.gz"
             or freeze["source"] != sha or freeze["version"] != version
-            or freeze["scope"] != "unreleased synthetic lab"):
+            or freeze["scope"] != "synthetic lab"):
         raise ValueError("candidate label mismatch")
     required = {"Makefile", "README.md", "docs/candidate.md", "scripts/clean-install.sh",
                 "db/init.sql", "bench/evaluation-lock.json", "go.mod", "go.sum", "web/package-lock.json",
@@ -71,8 +85,9 @@ def verify_source(path, seen, freeze, sha, files):
                 "LICENSE", "VERSION", "CHANGELOG.md"}
     if not required <= files.keys() or not files["LICENSE"].startswith(b"MIT License\n"):
         raise ValueError("missing source or MIT license")
-    for doc, prefix in (("docs/candidate.md", b"# Pre-release "),
-                        ("CHANGELOG.md", "# Changes\n\n## Pre-release · ".encode())):
+    kind = b"Pre-release" if b"-rc." in files["VERSION"] else b"Release"
+    for doc, prefix in (("docs/candidate.md", b"# " + kind + b" "),
+                        ("CHANGELOG.md", b"# Changes\n\n## " + kind + " · ".encode())):
         if not files[doc].startswith(prefix + files["VERSION"]):
             raise ValueError("incorrect candidate documentation")
     evidence = {"evidence/"+name+"/"+part for name,(csv_name,_,_) in REPORTS.items()
@@ -170,7 +185,7 @@ def build():
         check_report(rep,sha,name)
         for entry in ("report.json","summary.md",table):
             files["evidence/"+name+"/"+entry]=(folder/entry).read_bytes()
-    freeze=dict(source=sha,version=version,scope="unreleased synthetic lab",
+    freeze=dict(source=sha,version=version,scope="synthetic lab",
                 go=subprocess.check_output(["go","version"],text=True).strip(),
                 node=subprocess.check_output(["node","--version"],text=True).strip(),
                 postgres="17",mcp="2026-07-28",journal="ww.journal.v1",
@@ -193,7 +208,10 @@ def build():
 
 
 if __name__ == "__main__":
-    if len(sys.argv)==1:
+    if len(sys.argv) == 3 and sys.argv[1] == "--release-notes":
+        print(release_notes(sys.argv[2], Path("VERSION").read_bytes(),
+                            hygiene.git("rev-parse", "HEAD").decode().strip()), end="")
+    elif len(sys.argv)==1:
         build()
     else:
         verify(Path(sys.argv[1]))

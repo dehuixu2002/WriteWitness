@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"writewitness.local/ww/internal/proposal"
+	"github.com/dehuixu2002/WriteWitness/internal/proposal"
 )
 
 const (

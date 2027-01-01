@@ -7,8 +7,8 @@ import (
 	"os/exec"
 	"strings"
 
-	"writewitness.local/ww/internal/mutation"
-	"writewitness.local/ww/internal/report"
+	"github.com/dehuixu2002/WriteWitness/internal/mutation"
+	"github.com/dehuixu2002/WriteWitness/internal/report"
 )
 
 func detectRevision() string {

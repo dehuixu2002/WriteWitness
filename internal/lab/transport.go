@@ -10,8 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"writewitness.local/ww/internal/verify"
 )
 
 const revision = "2026-07-28"

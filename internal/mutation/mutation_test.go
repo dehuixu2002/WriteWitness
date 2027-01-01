@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"writewitness.local/ww/internal/mutation"
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/mutation"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 func TestMutationSuiteKillsAllWeakBaselinesAndMutants(t *testing.T) {

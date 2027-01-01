@@ -1,4 +1,4 @@
-module writewitness.local/ww
+module github.com/dehuixu2002/WriteWitness
 
 go 1.25.0
 

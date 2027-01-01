@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	"writewitness.local/ww/internal/perf"
+	"github.com/dehuixu2002/WriteWitness/internal/perf"
 )
 
 func runPerf(args []string, out io.Writer) error {

@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dehuixu2002/WriteWitness/internal/proposal"
 	"github.com/jackc/pgx/v5"
-	"writewitness.local/ww/internal/proposal"
 )
 
 func login(t *testing.T, ctx context.Context, user, db, env string) *pgx.Conn {

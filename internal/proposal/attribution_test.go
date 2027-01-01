@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dehuixu2002/WriteWitness/internal/readback"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 	"github.com/jackc/pgx/v5"
-	"writewitness.local/ww/internal/readback"
-	"writewitness.local/ww/internal/verify"
 )
 
 type attrStub struct {

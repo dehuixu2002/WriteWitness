@@ -1,8 +1,8 @@
 package verify
 
 import (
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
 	"io"
-	"writewitness.local/ww/internal/strictjson"
 )
 
 const MaxBytes = strictjson.MaxBytes

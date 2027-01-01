@@ -5,7 +5,7 @@ import (
 	"io"
 	"os"
 
-	"writewitness.local/ww/internal/pilot"
+	"github.com/dehuixu2002/WriteWitness/internal/pilot"
 )
 
 func runPilot(args []string, out io.Writer) error {

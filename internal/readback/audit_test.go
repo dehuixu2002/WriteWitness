@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 func TestAuditBody(t *testing.T) {

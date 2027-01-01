@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"writewitness.local/ww/internal/proposal"
+	"github.com/dehuixu2002/WriteWitness/internal/proposal"
 )
 
 type sseFrame struct {
@@ -427,6 +427,7 @@ func TestSSESlowConsumerMaxStreamsAndCancellation(t *testing.T) {
 	const s1 = "44444444-4444-4444-8444-444444444444"
 	now := time.Date(2026, 12, 27, 22, 0, 0, 0, time.UTC)
 	db := newFakeDB(now)
+	secondPoll := make(chan context.Context, 1)
 	var seq atomic.Int64
 	seq.Store(0)
 	var failErr atomic.Bool
@@ -434,9 +435,13 @@ func TestSSESlowConsumerMaxStreamsAndCancellation(t *testing.T) {
 		db:     db,
 		login:  "rev-a",
 		expiry: now.Add(5 * time.Minute),
-		eventsFn: func(_ context.Context, _, _ string, afterSeq int64, _ int) (proposal.ReviewEventBatch, error) {
+		eventsFn: func(ctx context.Context, _, _ string, afterSeq int64, _ int) (proposal.ReviewEventBatch, error) {
 			if failErr.Load() {
 				return proposal.ReviewEventBatch{}, ErrUnavailable
+			}
+			// Only advance once the first batch has filled the single buffer slot.
+			if afterSeq == 1 && seq.CompareAndSwap(1, 2) {
+				secondPoll <- ctx
 			}
 			head := seq.Load()
 			var out []proposal.ReviewEvent
@@ -498,9 +503,18 @@ func TestSSESlowConsumerMaxStreamsAndCancellation(t *testing.T) {
 	}
 	// Pump 2 batches while writer is blocked to fill buffer=1 and trigger slow_consumer.
 	seq.Store(1)
-	time.Sleep(15 * time.Millisecond)
-	seq.Store(2)
-	time.Sleep(25 * time.Millisecond)
+	select {
+	case stream := <-secondPoll:
+		select {
+		case <-stream.Done():
+		case <-time.After(time.Second):
+			close(bw.release)
+			t.Fatal("overflow did not cancel the blocked stream")
+		}
+	case <-time.After(time.Second):
+		close(bw.release)
+		t.Fatal("first batch never advanced the cursor")
+	}
 	close(bw.release)
 	select {
 	case <-slowDone:

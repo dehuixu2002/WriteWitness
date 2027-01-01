@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 
-	"writewitness.local/ww/internal/policy"
+	"github.com/dehuixu2002/WriteWitness/internal/policy"
 )
 
 func runPolicyReplay(args []string, in io.Reader, out io.Writer) error {

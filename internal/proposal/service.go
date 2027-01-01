@@ -11,9 +11,9 @@ import (
 	"time"
 	"unicode"
 
-	"writewitness.local/ww/internal/policy"
-	"writewitness.local/ww/internal/strictjson"
-	"writewitness.local/ww/internal/verify"
+	"github.com/dehuixu2002/WriteWitness/internal/policy"
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 )
 
 var (

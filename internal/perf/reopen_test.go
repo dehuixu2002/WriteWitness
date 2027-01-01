@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"writewitness.local/ww/internal/policy"
+	"github.com/dehuixu2002/WriteWitness/internal/policy"
 )
 
 // Abrupt process exit without Close after each acknowledged boundary.

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"writewitness.local/ww/internal/operatorapi"
-	"writewitness.local/ww/internal/proposal"
+	"github.com/dehuixu2002/WriteWitness/internal/operatorapi"
+	"github.com/dehuixu2002/WriteWitness/internal/proposal"
 )
 
 // TestHelperDemoEnvProbe runs only when invoked as a child subprocess from

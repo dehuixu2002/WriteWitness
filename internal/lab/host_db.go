@@ -8,11 +8,11 @@ import (
 	"os"
 	"time"
 
+	"github.com/dehuixu2002/WriteWitness/internal/proposal"
+	"github.com/dehuixu2002/WriteWitness/internal/readback"
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
+	"github.com/dehuixu2002/WriteWitness/internal/verify"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"writewitness.local/ww/internal/proposal"
-	"writewitness.local/ww/internal/readback"
-	"writewitness.local/ww/internal/strictjson"
-	"writewitness.local/ww/internal/verify"
 )
 
 // HostDB is only a disposable SDK driver. Reviewer and grader never enter the tool surface.

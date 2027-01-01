@@ -10,8 +10,8 @@ import (
 	"io"
 	"time"
 
-	"writewitness.local/ww/internal/budget"
-	"writewitness.local/ww/internal/strictjson"
+	"github.com/dehuixu2002/WriteWitness/internal/budget"
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
 )
 
 type step struct {

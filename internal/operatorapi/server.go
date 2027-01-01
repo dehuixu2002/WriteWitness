@@ -23,8 +23,8 @@ import (
 	"sync"
 	"time"
 
-	"writewitness.local/ww/internal/proposal"
-	"writewitness.local/ww/internal/strictjson"
+	"github.com/dehuixu2002/WriteWitness/internal/proposal"
+	"github.com/dehuixu2002/WriteWitness/internal/strictjson"
 )
 
 const (

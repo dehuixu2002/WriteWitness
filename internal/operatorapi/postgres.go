@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dehuixu2002/WriteWitness/internal/proposal"
 	"github.com/jackc/pgx/v5"
-	"writewitness.local/ww/internal/proposal"
 )
 
 // PostgresReviewer wraps one dedicated database connection authenticated as a

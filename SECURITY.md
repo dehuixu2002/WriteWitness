@@ -11,4 +11,8 @@ Run this synthetic lab on a trusted single-user host. Keep HTTP on loopback. The
 | Old database restore | Refuse unfinished retained work and isolate restored snapshots | No global monotonic authority across rollback of all stores |
 | Report leakage | Synthetic fixtures, minimized exports and sentinel tests | Never attach raw logs, private snapshots or credentials |
 
-See [failure handling](docs/failures.md). For a security concern, use a private maintainer channel. Include only the revision, affected boundary and a sanitized fixture. Do not publish sensitive reproductions.
+See [failure handling](docs/failures.md).
+
+## Report a vulnerability
+
+Use [GitHub private vulnerability reporting](https://github.com/dehuixu2002/WriteWitness/security/advisories/new) to contact the maintainers. Sign in to GitHub and keep security reports out of public issues and pull requests. Include only the revision, affected boundary and a sanitized fixture. Do not publish sensitive reproductions.

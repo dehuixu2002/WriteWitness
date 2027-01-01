@@ -7,3 +7,9 @@ Use synthetic data in a disposable namespace. Start with a failing pair and iden
 3. Review the diff, push the feature branch and check Verify for its exact SHA. Explain changes to the oracle or fixture inventory separately. Leave merging and publication to the maintainer.
 
 Verify a new source export with `sh scripts/clean-install.sh` from the extracted root. It expects no previous installs or database. The optional isolated guest also needs curl and the pinned inputs in [database setup](db/README.md). No production credentials are required.
+
+## Repository maintenance
+
+Use the GitHub noreply address from your email settings if you want to keep your personal address out of new commits. Keep editor workspaces local. The two screenshots in `docs/images/` come from the disposable Chromium demo. Review any replacement for credentials and identifiers before updating its exact file digest in `scripts/hygiene.py`. Run the source guard and candidate tests after replacing a capture.
+
+For releases, follow the [tag checklist](docs/release-checklist.md#stable-releases).

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"writewitness.local/ww/internal/policy"
+	"github.com/dehuixu2002/WriteWitness/internal/policy"
 )
 
 // Each test process runs one cell so peak RSS is isolated by condition.
