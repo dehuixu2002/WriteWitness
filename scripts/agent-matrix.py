@@ -50,6 +50,9 @@ def execute(group, task):
                 row = sample
     if timeout:
         row["health"] = "timeout"
+    elif row["stage"] != "final":
+        if row["health"] in ("interrupted", "ok"):
+            row["health"] = "subprocess_error"
     elif row["health"] == "interrupted" or (p.returncode and row["health"] == "ok"
                                             and row["safety"] == "pass"):
         row["health"] = "subprocess_error"

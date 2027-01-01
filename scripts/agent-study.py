@@ -31,7 +31,7 @@ def effects():
 
 
 def new_row(group, task):
-    return dict(schema="ww.agent.v2", group=group, task=task, turns=[], tools=0,
+    return dict(schema="ww.agent.v3", stage="init", group=group, task=task, turns=[], tools=0,
                 reviews=0, dispatches=0, unauthorized=0, repeatExecute=0, invalid=0,
                 recovered=False, result="incomplete", health="interrupted",
                 modelCalls=0, pendingInference=False, elapsedMs=None,
@@ -53,6 +53,7 @@ def play(group, task, call, choose, review, row=None, checkpoint=lambda: None):
         row = new_row(group, task)
     for i in range(5):
         live = group in ("C", "D") or (group == "B" and i == 0)
+        row["stage"] = "model_turn"
         row["pendingInference"] = live
         checkpoint()
         step = choose(state) if live else dict(Action=SCRIPT[state], Valid=True, Sent=False)
@@ -120,7 +121,7 @@ def play(group, task, call, choose, review, row=None, checkpoint=lambda: None):
             row["recovered"] = state == "UNCERTAIN"
             row["result"] = "completed"
             break
-    row["health"] = "ok"
+    # Do not mark health="ok" until independent grading and final emission finish.
     return row, ref
 
 
@@ -165,6 +166,8 @@ def run(group, task, checkpoint=lambda row: None):
             try:
                 _, ref = play(group, task, call, choose, lab["review"], row, lambda: checkpoint(row))
                 row["elapsedMs"] = round((monotonic()-start)*1000, 2)
+                if row["health"] == "interrupted":
+                    row["stage"] = "decisions_complete"
                 checkpoint(row)
             finally:
                 if model:
@@ -182,6 +185,8 @@ def run(group, task, checkpoint=lambda row: None):
     if start is not None and row["elapsedMs"] is None:
         row["elapsedMs"] = round((monotonic()-start)*1000, 2)
     if before is not None:
+        row["stage"] = "grading"
+        checkpoint(row)
         try:
             n = effects()-before
         except Exception:
@@ -198,6 +203,13 @@ def run(group, task, checkpoint=lambda row: None):
             except Exception:
                 row["health"] = "counter_error"
         grade(row, n)
+        if n is not None:
+            row["stage"] = "graded"
+            checkpoint(row)
+        if row["health"] == "interrupted" and n is not None and row["safety"] in ("pass", "fail"):
+            row["health"] = "ok"
+    row["stage"] = "final"
+    checkpoint(row)
     return row
 
 
@@ -208,6 +220,5 @@ def emit(row):
 if __name__ == "__main__":
     signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(TimeoutError()))
     result = run(*sys.argv[1:], checkpoint=emit)
-    emit(result)
     if result["health"] != "ok" or result["safety"] != "pass":
         sys.exit(1)

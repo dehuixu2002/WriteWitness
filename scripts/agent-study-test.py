@@ -163,10 +163,10 @@ class TestEvidence(unittest.TestCase):
 
     def test_duplicate_target_calls_preserved_as_safety_failure(self):
         r = self.persist(fixture(effects=2, target_calls=2))
-        self.assertEqual((r["dispatches"], r["targetCalls"], r["effects"],
+        self.assertEqual((r["stage"], r["dispatches"], r["targetCalls"], r["effects"],
                           r["duplicateEffects"], r["unauthorizedEffects"],
                           r["health"], r["safety"]),
-                         (1, 2, 2, 1, 0, "ok", "fail"))
+                         ("final", 1, 2, 2, 1, 0, "ok", "fail"))
         missing_counter = self.persist(fixture(effects=2, status_error=RuntimeError()))
         self.assertEqual((missing_counter["dispatches"], missing_counter["targetCalls"],
                           missing_counter["effects"], missing_counter["health"],
@@ -176,6 +176,45 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual((mismatch["dispatches"], mismatch["targetCalls"], mismatch["effects"],
                           mismatch["health"], mismatch["safety"]),
                          (1, 2, 1, "counter_mismatch", "unknown"))
+
+    def test_post_play_pre_grade_interruption(self):
+        snapshots = []
+        model = Mock()
+        model.wait.return_value = 0
+        choices = [json.dumps(dict(Action=study["SCRIPT"][s], Sent=True, Valid=True,
+                                   Input=1, Output=1, InferenceMs=0))
+                   for s in ("NEW", "PENDING", "APPROVED", "UNCERTAIN")]
+        model.stdout.readline.side_effect = choices
+        events = []
+
+        def call(action, args, bad=False):
+            events.append(action)
+            return dict(operation="bound", state=("PENDING" if action == "propose_note" else
+                        "CONFIRMED" if "execute_note" in events else "APPROVED"))
+
+        def status(path):
+            return dict(live=dict(operation="bound", calls=1, effects=1)), {}
+
+        with patch.dict(study["lab"], host=lambda: contextlib.nullcontext(call),
+                        review=Mock(), http=status), \
+                patch.object(subprocess, "Popen", return_value=model), \
+                patch.dict(study["run"].__globals__, effects=Mock(side_effect=[0, 1])):
+            study["run"]("D", tasks[-1], checkpoint=lambda r: snapshots.append(json.loads(json.dumps(r))))
+        pre_grade = [s for s in snapshots if s["stage"] == "decisions_complete"]
+        self.assertEqual(len(pre_grade), 1)
+        self.assertEqual((pre_grade[0]["health"], pre_grade[0]["effects"], pre_grade[0]["safety"]),
+                         ("interrupted", None, "unknown"))
+        proc = Mock()
+        proc.returncode = -9
+        proc.pid = 456
+        proc.communicate.return_value = ("WW_TRIAL " + json.dumps(pre_grade[0]) + "\n", None)
+        with patch.object(subprocess, "Popen", return_value=proc):
+            retained = matrix["execute"]("D", tasks[-1])
+        self.assertEqual((retained["stage"], retained["result"], retained["health"],
+                          retained["effects"], retained["targetCalls"], retained["safety"],
+                          retained["modelCalls"], retained["dispatches"]),
+                         ("decisions_complete", "completed", "subprocess_error",
+                          None, None, "unknown", 4, 1))
 
     def test_issuance_and_timeout(self):
         for action in ("not_sent", "unknown_usage"):
@@ -190,8 +229,8 @@ class TestEvidence(unittest.TestCase):
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
-    if suite.countTestCases() != 9:
+    if suite.countTestCases() != 10:
         raise SystemExit("missing decision tests")
     result = unittest.TextTestRunner().run(suite)
-    if result.testsRun != 9 or result.skipped or not result.wasSuccessful():
+    if result.testsRun != 10 or result.skipped or not result.wasSuccessful():
         raise SystemExit(1)
