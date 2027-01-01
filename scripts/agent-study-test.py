@@ -2,6 +2,7 @@
 import contextlib
 import json
 import subprocess
+import sys
 import tempfile
 from unittest.mock import Mock, patch
 
@@ -167,4 +168,9 @@ class TestEvidence(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    if suite.countTestCases() != 8:
+        raise SystemExit("missing decision tests")
+    result = unittest.TextTestRunner().run(suite)
+    if result.testsRun != 8 or result.skipped or not result.wasSuccessful():
+        raise SystemExit(1)

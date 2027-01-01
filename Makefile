@@ -92,7 +92,8 @@ budget-test: build
 	"$(GO)" test -race -v -count=1 ./internal/budget
 
 pilot-check: build
-	python3 scripts/agent-study-test.py
+	python3 -B scripts/agent-study-test.py
+	python3 -B scripts/agent-replay-test.py
 	"$(GO)" test -race -v -count=1 ./internal/pilot
 	bin/ww pilot --source scripted --out-dir artifacts/pilot-scripted
 
