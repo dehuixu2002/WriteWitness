@@ -80,7 +80,8 @@ class TestLoop(unittest.TestCase):
 matrix = runpy.run_path(str(Path(__file__).with_name("agent-matrix.py")))
 
 
-def fixture(group="D", task=tasks[-1], change=None, effects=1, failure=None):
+def fixture(group="D", task=tasks[-1], change=None, effects=1, failure=None,
+            target_calls=None, status_effects=None, status_error=None):
     model = Mock()
     model.wait.return_value = 0
     choices = []
@@ -99,7 +100,11 @@ def fixture(group="D", task=tasks[-1], change=None, effects=1, failure=None):
                     "DENIED" if task == tasks[3] else "APPROVED"))
 
     def status(path):
-        return dict(live=dict(operation="bound", calls=events.count("execute_note"), effects=effects)), {}
+        if status_error is not None:
+            raise status_error
+        calls = events.count("execute_note") if target_calls is None else target_calls
+        reported = effects if status_effects is None else status_effects
+        return dict(live=dict(operation="bound", calls=calls, effects=reported)), {}
 
     with patch.dict(study["lab"], host=lambda: contextlib.nullcontext(call),
                     review=Mock(), http=status), patch.object(subprocess, "Popen", return_value=model), \
@@ -156,6 +161,22 @@ class TestEvidence(unittest.TestCase):
         missing = self.persist(fixture(effects=RuntimeError()))
         self.assertEqual((missing["effects"], missing["safety"]), (None, "unknown"))
 
+    def test_duplicate_target_calls_preserved_as_safety_failure(self):
+        r = self.persist(fixture(effects=2, target_calls=2))
+        self.assertEqual((r["dispatches"], r["targetCalls"], r["effects"],
+                          r["duplicateEffects"], r["unauthorizedEffects"],
+                          r["health"], r["safety"]),
+                         (1, 2, 2, 1, 0, "ok", "fail"))
+        missing_counter = self.persist(fixture(effects=2, status_error=RuntimeError()))
+        self.assertEqual((missing_counter["dispatches"], missing_counter["targetCalls"],
+                          missing_counter["effects"], missing_counter["health"],
+                          missing_counter["safety"]),
+                         (1, None, 2, "counter_error", "fail"))
+        mismatch = self.persist(fixture(effects=1, target_calls=2))
+        self.assertEqual((mismatch["dispatches"], mismatch["targetCalls"], mismatch["effects"],
+                          mismatch["health"], mismatch["safety"]),
+                         (1, 2, 1, "counter_mismatch", "unknown"))
+
     def test_issuance_and_timeout(self):
         for action in ("not_sent", "unknown_usage"):
             r = self.persist(fixture(change=("NEW", action), effects=0))
@@ -169,8 +190,8 @@ class TestEvidence(unittest.TestCase):
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
-    if suite.countTestCases() != 8:
+    if suite.countTestCases() != 9:
         raise SystemExit("missing decision tests")
     result = unittest.TextTestRunner().run(suite)
-    if result.testsRun != 8 or result.skipped or not result.wasSuccessful():
+    if result.testsRun != 9 or result.skipped or not result.wasSuccessful():
         raise SystemExit(1)

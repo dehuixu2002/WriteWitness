@@ -189,7 +189,9 @@ def run(group, task, checkpoint=lambda row: None):
         if ref:
             try:
                 live = lab["http"]("/demo/status")[0]["live"]
-                check(live["operation"] == ref["operation"] and live["calls"] >= 0)
+                check(live["operation"] == ref["operation"]
+                      and type(live["calls"]) is int and live["calls"] >= 0
+                      and type(live["effects"]) is int and live["effects"] >= 0)
                 row["targetCalls"] = live["calls"]
                 if n is not None and live["effects"] != n:
                     row["health"] = "counter_mismatch"
