@@ -4,6 +4,7 @@
 // existing user browser profile or DevToolsActivePort). Zero screenshots, videos, or traces are saved
 // so enrollment tokens cannot leak into artifacts. Zero extra npm dependencies (uses Node native WebSocket CDP).
 
+import { waitForWsUrl } from "./demo-browser.mjs"
 import { diagnostic } from "./demo-diagnostic.mjs"
 import { randomBytes } from "node:crypto"
 import assert from "node:assert/strict"
@@ -21,7 +22,7 @@ const summaryPath = process.env.WW_CHROMIUM_SUMMARY || ""
 function findChromium() {
   const explicit = process.env.WW_CHROMIUM_BIN
   if (explicit && fs.existsSync(explicit)) return explicit
-  for (const bin of ["chromium", "chromium-browser", "google-chrome"]) {
+  for (const bin of ["google-chrome", "chromium", "chromium-browser"]) {
     const res = spawnSync("which", [bin], { encoding: "utf8" })
     if (res.status === 0 && res.stdout.trim()) return res.stdout.trim()
   }
@@ -171,27 +172,6 @@ async function pressKey(cdp, sessionId, key, code, vk) {
   await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk }, sessionId)
 }
 
-async function waitForWsUrl(proc) {
-  return new Promise((resolve, reject) => {
-    let buf = ""
-    const timer = setTimeout(() => reject(new Error("Timed out waiting for Chromium DevTools WS URL")), 15000)
-    const onData = (chunk) => {
-      buf += chunk.toString()
-      const m = buf.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[^\s]+)/)
-      if (m) {
-        clearTimeout(timer)
-        proc.stderr.off("data", onData)
-        resolve(m[1])
-      }
-    }
-    proc.stderr.on("data", onData)
-    proc.once("exit", (code) => {
-      clearTimeout(timer)
-      reject(new Error(`Chromium exited early with code ${code}: ${buf.slice(0, 400)}`))
-    })
-  })
-}
-
 async function main() {
   const chromeBin = findChromium()
   if (!chromeBin) {
@@ -264,7 +244,7 @@ async function main() {
 
     const tAuto = Date.now()
     const args = [
-      "--headless",
+      "--headless", "--no-first-run", "--no-default-browser-check",
       "--disable-gpu",
       "--disable-dev-shm-usage",
       "--remote-debugging-port=0",

@@ -112,3 +112,5 @@ Runs port-conflict refusal, foreign-volume reset refusal, fresh launch #1 (live 
 Retained pending or approved work is quarantined on restart. Follow the [restore procedure](failures.md) before starting another project.
 
 The [release rehearsal](release-review.md) covers keyboard navigation, evidence interpretation and the narrow-screen regression.
+
+The standalone Chromium check waits up to 45 seconds for a complete loopback endpoint line from its own child. Startup failure is fatal when Chromium is required. Browser assertions still run in two isolated contexts.
