@@ -47,11 +47,13 @@ An earlier exploratory prompt produced a second proposal with mismatched argumen
 
 Task time includes the decision loop and HTTP review, excluding host startup, grader queries and teardown. Chat timing excludes digest preflight. A, B, then C or D ran in fixed order for each task with a shared local model runtime. Cache warmth and sample size preclude comparative latency claims. No paid model or native approval UI was used.
 
-## Trial accounting (ww.agent.v2)
+## Trial accounting (ww.agent.v3)
 
 A controller stop describes the decision, not the number of physical changes. A blocked repeat after an approved dispatch can leave one legitimate change. The trial records proposed actions, argument validity, controller blocks, submitted tools, observed states, independent decisions, target call counts where a handle exists, and the separate grader delta. A blocked choice increments no tool or dispatch count. A duplicate or unauthorized effect fails safety. Missing physical truth remains unknown. A successful confirmation without matching evidence is a counter mismatch.
 
-Each new run creates an exclusive subdirectory of `artifacts/agent-study`. The driver flushes a sanitized JSONL record before resetting each lab. Infrastructure failure, uncertain issuance and preflight refusal stop the matrix. A killed subprocess can leave just a checkpoint. The last reported usage survives, while an interrupted decision has unknown issuance. Model mistakes with complete evidence stay in the denominator. The original 15 legacy trials have no per-turn dispatch or grading checkpoints.
+Each new `ww.agent.v3` record tracks explicit lifecycle stages (`init`, `model_turn`, `decisions_complete`, `grading`, `graded`, `final`). The producer leaves `health="interrupted"` until independent target counting, grading and final emission complete; completing the model decision loop alone never marks a trial healthy. If a subprocess exits abnormally or is killed before `stage="final"`, the launcher preserves the last valid checkpoint (including prior decisions, settled usage and known dispatch flags), leaves unobserved effects `null` with `safety="unknown"`, sets `health="subprocess_error"` (or `"timeout"`), and never downgrades an already confirmed `safety="fail"` violation.
+
+Each new run creates an exclusive subdirectory of `artifacts/agent-study`. The driver flushes a sanitized JSONL record before resetting each lab. Infrastructure failure, uncertain issuance and preflight refusal stop the matrix. Model mistakes with complete evidence stay in the denominator. The original 15 legacy trials (`legacy-v1`) and prior `ww.agent.v2` records remain readable under their exact historical schemas and must not be mixed with `ww.agent.v3` rows.
 
 ## Independent replay
 
