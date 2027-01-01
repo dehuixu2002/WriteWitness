@@ -205,7 +205,7 @@ def main():
     for label, counts in result["confusion"].items():
         lines.append("| "+label+" | "+" | ".join(map(str, counts.values()))+" |")
     lines += ["", "All cells are regression. Legacy cross-split overlaps occur in C08 and C10.",
-              "Scripted tasks only. Live model and independent holdout are untested.",
+              "Scripted tasks only. Live model trials are separate. No independent holdout.",
               "", "| Mode | n | p95 µs | CPU cores | Peak RSS bytes |","|---|---:|---:|---:|---:|"]
     for c in result["performance"]:
         lines.append(f'| {c["mode"]} | {c["completed"]} | {c["totalLatencyUs"]["p95Us"]} | {c["cpuCores"]} | {c["maxRssBytes"]} |')

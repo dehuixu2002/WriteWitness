@@ -1,3 +1,9 @@
+## Unreleased 0.1.0-rc.3 · Verification scope
+
+The public MIT repository retains the earlier private RC1 evidence and v0.1.0-rc.2 history. Earlier partial statuses below describe their recorded revisions. See the [persistent host results](mcp-host-validation.md), [local pilot](local-pilot.md) and [bounded study](agent-study.md) for the subsequent runs.
+
+Run `make pilot-check` for deterministic accounting and independent replay controls. The v2 rerun at ae5cc62 completed 15 trials with 17 local chat calls and six authorized effects. A blocked repeat after one successful write is a separate injected control. Run `python3 -B scripts/check-docs.py` and `python3 -B scripts/test_candidate.py` before [packaging](candidate.md). The archive check requires a clean source build and the matching Git revision.
+
 ## Sprint 3 · Recovery under contention & smoke exit-code propagation (`feat/post-rc-hardening`, 2026-12-31)
 
 - **Smoke exit-code propagation (`f8fb21c`)**: Split `test "$ts_rc" -eq 0` and `test "$checks_rc" -eq 0` in `db/smoke.sh` so client failures propagate cleanly instead of masking an earlier non-zero status.

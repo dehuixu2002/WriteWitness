@@ -1,13 +1,13 @@
-# Private candidate 0.1.0-rc.1
+# Unreleased candidate 0.1.0-rc.3
 
-Scope is the synthetic local verifier, reviewer, read-only recovery and regression harness. See [changes](../CHANGELOG.md), [demo materials](demo.md), [review](release-review.md), [compatibility](host-compatibility.md) and [runbook](failures.md). No production connector, real model score or public license is included.
+Scope is the synthetic local verifier, reviewer, read-only recovery and regression harness. See [changes](../CHANGELOG.md), [demo materials](demo.md), [review](release-review.md), [compatibility](host-compatibility.md) and [runbook](failures.md). The public source uses the [MIT license](../LICENSE). Live [model trials](agent-study.md) are separate from the deterministic scorecard. There is no production connector.
 
-From a clean Git checkout run `make candidate`. The producer uses the committed tree and requires fresh matching evaluation, full file trials and reduced benchmark evidence. It writes an archive under `artifacts/candidate` with a detached checksum. CANDIDATE.json binds the source revision, runtime versions, protocol, schema files and dependency locks. SHA256SUMS is the complete member inventory except itself. Verify the detached digest against a trusted local copy before extracting. Checksums do not authenticate the author.
+From a clean Git checkout preserve existing generated reports outside the output paths, then run `make candidate`. The producer uses the committed tree and requires fresh matching evaluation, full file trials and reduced benchmark evidence. It writes an archive under `artifacts/candidate` with a detached checksum. CANDIDATE.json binds the source revision, runtime versions, protocol, schema files and dependency locks. SHA256SUMS is the complete member inventory except itself. Verify the detached digest against a trusted local copy before extracting. Checksums do not authenticate the author.
 
 ```sh
+set -eu
+archive="WriteWitness-$(cat VERSION)-$(git rev-parse HEAD | cut -c1-12).tar.gz"
 cd artifacts/candidate
-# Choose the archive for the revision under review.
-archive="WriteWitness-0.1.0-rc.1-$(git rev-parse --short=12 HEAD).tar.gz"
 shasum -a 256 -c "$archive.sha256"
 python3 ../../scripts/candidate.py "$archive"
 dest=$(mktemp -d)
@@ -24,4 +24,6 @@ The archive ships source and sanitized reports. The original measurements in `ev
 
 Stop the current project and preserve evidence. Verify the previous trusted archive or export the prior reviewed commit into a clean directory. Run it with a new, isolated project and port, never with the newer data volume. Check the synthetic healthy and refusal controls, inspect a replay, stop and remove only the rollback test project. Retire old handles and credentials before any future use.
 
-Hold merge and private distribution until the exact SHA passes all required jobs, clean extraction, rehearsal and evidence review. Keep the final run-specific decision next to the detached checksum. Public release remains on hold pending an owner-selected license, third-party review and explicit publication authority. Unavailable interactive model tests, the six-hour grid and peer review are excluded from this scope.
+The verifier compares the archive against the current checkout’s committed HEAD, including executable modes. Use a trusted checkout at that exact revision. The [version](../VERSION) is independent of the MCP and journal protocol identifiers. Keep the earlier private RC1 archive and the annotated v0.1.0-rc.2 tag unchanged. Verify RC1 separately using its original verifier and detached checksum.
+
+Require exact-revision CI, clean installation and review of the [checklist](release-checklist.md). A merge that creates a new commit requires fresh verification and packaging. Interactive model UI tests, the six-hour grid and peer review remain outside this gate.

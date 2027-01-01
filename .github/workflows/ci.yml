@@ -19,6 +19,7 @@ jobs:
       - run: make validate
       - run: python3 scripts/hygiene.py
       - run: python3 scripts/test_candidate.py
+      - run: python3 -B scripts/check-docs.py
       - name: Run first fresh Compose volume
         shell: bash
         run: |
