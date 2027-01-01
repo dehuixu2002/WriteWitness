@@ -74,13 +74,13 @@ The launcher fixes identity, task and contract. Explicit denial wins. The review
 
 ### Install just the CLI
 
-With Go 1.25 or newer, install the current development revision from the public module path.
+With Go 1.25 or newer, install this verified development revision from the public module path.
 
 ```sh
-go install github.com/dehuixu2002/WriteWitness/cmd/ww@main
+go install github.com/dehuixu2002/WriteWitness/cmd/ww@a7cab8f53608
 ```
 
-The executable is named `ww`. Use a checkout for the fixtures, web apps and Docker labs. Tags through RC3 predate the module migration. Once a stable release is available, replace `@main` with its tag.
+The executable is named `ww`. Use a checkout for the fixtures, web apps and Docker labs. Tags through RC3 predate the module migration. The pinned revision avoids stale branch lookups on Go proxies. Once a stable release is available, use its tag instead.
 
 ### Run the regression suite
 
