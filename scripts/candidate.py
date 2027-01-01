@@ -71,8 +71,8 @@ def verify_source(path, seen, freeze, sha, files):
                 "LICENSE", "VERSION", "CHANGELOG.md"}
     if not required <= files.keys() or not files["LICENSE"].startswith(b"MIT License\n"):
         raise ValueError("missing source or MIT license")
-    for doc, prefix in (("docs/candidate.md", b"# Unreleased candidate "),
-                        ("CHANGELOG.md", "# Changes\n\n## Unreleased · ".encode())):
+    for doc, prefix in (("docs/candidate.md", b"# Pre-release "),
+                        ("CHANGELOG.md", "# Changes\n\n## Pre-release · ".encode())):
         if not files[doc].startswith(prefix + files["VERSION"]):
             raise ValueError("incorrect candidate documentation")
     evidence = {"evidence/"+name+"/"+part for name,(csv_name,_,_) in REPORTS.items()

@@ -1,8 +1,8 @@
 # Changes
 
-## Unreleased · 0.1.0-rc.3
+## Pre-release · 0.1.0-rc.3
 
-The repository is public under the [MIT license](LICENSE). [VERSION](VERSION) identifies the next source candidate. Publication requires a separate owner decision.
+Published [v0.1.0-rc.3](https://github.com/dehuixu2002/WriteWitness/releases/tag/v0.1.0-rc.3) on 2027-01-01 under the [MIT license](LICENSE). The [version](VERSION) identifies the candidate series. Each archive also records its exact source commit.
 
 - Preserve failed and incomplete trials, including blocked attempts after dispatch. Score physical safety separately from model behavior.
 - Independently replay agent traces and reject inconsistent reports with deterministic negative controls.

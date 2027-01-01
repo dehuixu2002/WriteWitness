@@ -47,3 +47,12 @@ for item in ("```mermaid\nsequenceDiagram", "```mermaid\nflowchart",
     if item not in overview:
         raise SystemExit(f"check overview: {item}")
 print(f"PASS {links} local links, {len(commands)} make targets, workflow and journal medians")
+
+# GitHub resolves relative release links differently from repository Markdown.
+tag = "v" + (root / "VERSION").read_text().strip()
+base = f"https://github.com/dehuixu2002/WriteWitness/blob/{tag}/"
+notes = (root / "docs/release-review.md").read_text().split("## WW-29", 1)[0]
+for target in ("README.md#quick-start", "docs/candidate.md"):
+    if f"]({base}{target})" not in notes:
+        raise SystemExit(f"missing pinned release link: {target}")
+print(f"PASS pinned release links for {tag}")

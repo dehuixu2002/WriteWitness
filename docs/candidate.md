@@ -1,8 +1,14 @@
-# Unreleased candidate 0.1.0-rc.3
+# Pre-release 0.1.0-rc.3
+
+GitHub published [v0.1.0-rc.3](https://github.com/dehuixu2002/WriteWitness/releases/tag/v0.1.0-rc.3) on 2027-01-01 from [17d4b92](https://github.com/dehuixu2002/WriteWitness/commit/17d4b92a2d99b86ef158a5e79b55833dca0c0845). To verify the published package, use a clean checkout of that tag. Download the matching archive and checksum into `artifacts/candidate/` and run the verification commands below. The packaged documentation and metadata reflect the pre-publication freeze.
 
 Scope is the synthetic local verifier, reviewer, read-only recovery and regression harness. See [changes](../CHANGELOG.md), [demo materials](demo.md), [review](release-review.md), [compatibility](host-compatibility.md) and [runbook](failures.md). The public source uses the [MIT license](../LICENSE). Live [model trials](agent-study.md) are separate from the deterministic scorecard. There is no production connector.
 
-From a clean Git checkout preserve existing generated reports outside the output paths, then run `make candidate`. The producer uses the committed tree and requires fresh matching evaluation, full file trials and reduced benchmark evidence. It writes an archive under `artifacts/candidate` with a detached checksum. CANDIDATE.json binds the source revision, runtime versions, protocol, schema files and dependency locks. SHA256SUMS is the complete member inventory except itself. Verify the detached digest against a trusted local copy before extracting. Checksums do not authenticate the author.
+## Local builds
+
+To build a separate local candidate, preserve existing reports and archives outside the output paths, then run `make candidate` from a clean checkout. The producer uses the committed tree and requires fresh matching evaluation, full file trials and reduced benchmark evidence. It writes an archive under `artifacts/candidate` with a detached checksum. CANDIDATE.json binds the source revision, runtime versions, protocol, schema files and dependency locks. SHA256SUMS is the complete member inventory except itself. Verify the detached digest against a trusted local copy before extracting. Checksums do not authenticate the author.
+
+## Verify and install
 
 ```sh
 set -eu

@@ -1,4 +1,4 @@
-## Unreleased 0.1.0-rc.3 · Verification scope
+## Pre-release 0.1.0-rc.3 · Verification scope
 
 The public MIT repository retains the earlier private RC1 evidence and v0.1.0-rc.2 history. Earlier partial statuses below describe their recorded revisions. See the [persistent host results](mcp-host-validation.md), [local pilot](local-pilot.md) and [bounded study](agent-study.md) for the subsequent runs.
 

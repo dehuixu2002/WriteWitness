@@ -1,10 +1,10 @@
 # Release review
 
-## GitHub release draft · 0.1.0-rc.3 (unreleased)
+## GitHub pre-release · [v0.1.0-rc.3](https://github.com/dehuixu2002/WriteWitness/releases/tag/v0.1.0-rc.3) · 2027-01-01
 
 WriteWitness checks whether a synthetic MCP write matches the operation a reviewer approved. This candidate preserves failed agent trials after dispatch, separates model decisions from target effects and independently replays recorded transitions. The revised guide connects the simulator, PostgreSQL recovery and local model results to their individual limits. Source verification checks the archive against the exact Git revision, MIT license, dependency locks and schema.
 
-Use the [quick start](../README.md#quick-start) without model credentials. The [source candidate](candidate.md) includes deterministic evidence. Local model trials are optional. Use disposable data on a trusted host. No production connector is included.
+Use the [quick start](https://github.com/dehuixu2002/WriteWitness/blob/v0.1.0-rc.3/README.md#quick-start) without model credentials. The [source candidate](https://github.com/dehuixu2002/WriteWitness/blob/v0.1.0-rc.3/docs/candidate.md) includes deterministic evidence. Local model trials are optional. Use disposable data on a trusted host. No production connector is included.
 
 ## WW-29 release rehearsal
 
