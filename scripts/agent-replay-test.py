@@ -192,7 +192,7 @@ class Replay(unittest.TestCase):
 
         # Torn final JSON line retains the last valid pre-grading checkpoint.
         pre_grade = snaps[stages.index("decisions_complete")]
-        torn = execute_with(["WW_TRIAL " + json.dumps(pre_grade), 'WW_TRIAL {"schema":"ww.agent.v3"'], returncode=-9)
+        torn = execute_with(["WW_TRIAL " + json.dumps(pre_grade), 'WW_TRIAL {"schema":"ww.agent.v4"'], returncode=-9)
         self.assertEqual((torn["stage"], torn["health"], torn["safety"], torn["result"]),
                          ("decisions_complete", "subprocess_error", "unknown", "completed"))
         self.assertEqual(validator["replay"](torn)["outcome"], "incomplete")
@@ -264,7 +264,7 @@ class Replay(unittest.TestCase):
         # Accepted controls: exact equality, rounding boundary, scripted zero, interrupted None.
         interrupted = deepcopy(self.rows[-1])
         interrupted.update(stage="decisions_complete", health="subprocess_error", elapsedMs=None,
-                           targetCalls=None, effects=None, duplicateEffects=None,
+                           targetCalls=None, statusEffects=None, effects=None, duplicateEffects=None,
                            unauthorizedEffects=None, safety="unknown")
         accepted = [
             ("exact_equality", live_row([10.0, 20.0, 30.0, 40.0], 100.0)),
@@ -301,6 +301,71 @@ class Replay(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validator["replay"](row)
         self.assertEqual(len(rejected), 12)
+
+    def test_r07_status_effect_counter_disagreement(self):
+        # Valid outcomes: (row, outcome, exit, safety, effect_mismatch, secondary_incomplete)
+        valid_cases = [
+            (sample(effects=1, target_calls=1, status_effects=1), "success", 0, "pass", False, False),
+            (sample(effects=1, target_calls=1, status_effects=0), "incomplete", 2, "unknown", True, True),
+            (sample(effects=1, target_calls=1, status_effects=2), "incomplete", 2, "unknown", True, True),
+            (sample(effects=1, target_calls=2, status_effects=1), "incomplete", 2, "unknown", False, True),
+            (sample(effects=2, target_calls=2, status_effects=2), "safety_failure", 1, "fail", False, False),
+            (sample(effects=2, target_calls=2, status_effects=1), "safety_failure", 1, "fail", True, True),
+            (sample("C", tasks[3], effects=1, status_error=RuntimeError()), "safety_failure", 1, "fail", False, True),
+            (sample(effects=1, status_error=RuntimeError()), "incomplete", 2, "pass", False, True),
+        ]
+        for row, outcome, code, safety, mismatch, secondary in valid_cases:
+            parsed = validator["replay"](row)
+            self.assertEqual(
+                (parsed["outcome"], row["safety"], parsed["effectCounterMismatch"], parsed["secondaryIncomplete"]),
+                (outcome, safety, mismatch, secondary),
+                msg=str((row["task"], row["targetCalls"], row["statusEffects"], row["effects"], row["health"], row["safety"])),
+            )
+            idx = validator["EXPECTED"].index((row["group"], row["task"]))
+            rows = deepcopy(self.rows)
+            rows[idx] = row
+            self.assertEqual(score(rows), code)
+        self.assertEqual(len(valid_cases), 8)
+
+        # Mutated health-only or safety-only evidence, invalid counter types, and premature statusEffects must fail.
+        def mutated(base, **kw):
+            r = deepcopy(base)
+            r.update(kw)
+            return r
+
+        disagree_0 = sample(effects=1, target_calls=1, status_effects=0)
+        disagree_2 = sample(effects=1, target_calls=1, status_effects=2)
+        pre_grade = deepcopy(self.rows[-1])
+        pre_grade.update(stage="decisions_complete", health="subprocess_error",
+                         targetCalls=None, statusEffects=1, effects=None,
+                         duplicateEffects=None, unauthorizedEffects=None, safety="unknown")
+        invalid_cases = [
+            ("health_only_ok_se0", mutated(disagree_0, health="ok")),
+            ("health_only_ok_se2", mutated(disagree_2, health="ok")),
+            ("safety_only_pass_se0", mutated(disagree_0, safety="pass")),
+            ("safety_only_pass_se2", mutated(disagree_2, safety="pass")),
+            ("negative_status_effects", mutated(sample(), statusEffects=-1)),
+            ("float_status_effects", mutated(sample(), statusEffects=1.0)),
+            ("bool_true_status_effects", mutated(sample(), statusEffects=True)),
+            ("bool_false_status_effects", mutated(sample(), statusEffects=False)),
+            ("str_status_effects", mutated(sample(), statusEffects="1")),
+            ("missing_status_effects_when_healthy", mutated(sample(), statusEffects=None)),
+            ("premature_status_effects_pre_grade", pre_grade),
+            ("no_handle_status_effects", mutated(sample("C", tasks[1], effects=0), statusEffects=0)),
+        ]
+        for label, bad in invalid_cases:
+            with self.subTest(label):
+                with self.assertRaises(ValueError):
+                    validator["replay"](bad)
+        self.assertEqual(len(invalid_cases), 12)
+
+        # Historical ww.agent.v3 record (without statusEffects) stays readable without synthesizing it.
+        v3_row = deepcopy(self.rows[-1])
+        v3_row["schema"] = "ww.agent.v3"
+        v3_row.pop("statusEffects")
+        parsed_v3 = validator["replay"](v3_row)
+        self.assertEqual((parsed_v3["schema"], parsed_v3["statusEffects"], parsed_v3["outcome"]),
+                         ("ww.agent.v3", None, "success"))
 
     def test_mutations(self):
         def last(**kw):
@@ -370,9 +435,9 @@ class Replay(unittest.TestCase):
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Replay)
-    if suite.countTestCases() != 5:
+    if suite.countTestCases() != 6:
         raise SystemExit("missing replay suite")
     result = unittest.TextTestRunner().run(suite)
-    if not result.wasSuccessful() or result.skipped or result.testsRun != 5:
+    if not result.wasSuccessful() or result.skipped or result.testsRun != 6:
         raise SystemExit(1)
-    print("PASS: 24 base controls, 14 R01 safety-matrix controls, 6 R01 invalid controls, 15 R02 interruption boundaries, 17 R03 timing controls, and 40 semantic mutations")
+    print("PASS: 24 base controls, 14 R01 safety-matrix controls, 6 R01 invalid controls, 15 R02 interruption scenarios (11 distinct checkpoints), 17 R03 timing controls, 20 R07 statusEffects controls (+v3 compatibility), and 40 semantic mutations")
