@@ -2,7 +2,7 @@
 
 ## Pre-release · 0.1.0-rc.4
 
-Unreleased local remediation candidate on `fix/final-audit-remediation` (published `v0.1.0-rc.3` remains immutable at `17d4b92`).
+Final audit remediation candidate for `v0.1.0-rc.4` merged into `main` (published `v0.1.0-rc.3` remains immutable at `17d4b92`).
 
 - Preserve verified physical safety failures (`duplicateEffects > 0` or `unauthorizedEffects > 0`) as `safety_failure` (exit `1`) in independent trace replay even when `targetCalls` diverges from `dispatches` or secondary status diagnostics are missing; keep contradiction controls failing closed (exit `2`).
 - Introduce `ww.agent.v3` explicit checkpoint stages (`init`, `model_turn`, `decisions_complete`, `grading`, `graded`, `final`) so interruptions before final grading stay `incomplete` (`exit 2`) without fabricating physical effects or overwriting confirmed safety failures, while preserving strict read-only replay of `legacy-v1` and `ww.agent.v2` records. The replay suite exercises `15` logical interruption scenarios mapped to `11` distinct checkpoint payloads via simulated termination, plus `1` real isolated local Python `SIGKILL` control (separate from the `6` real PostgreSQL crash boundaries in `TestCrashRecovery`).

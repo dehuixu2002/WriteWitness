@@ -80,7 +80,7 @@ With Go 1.25 or newer, install this verified development revision from the publi
 go install github.com/dehuixu2002/WriteWitness/cmd/ww@a7cab8f53608
 ```
 
-The executable is named `ww`. Use a checkout for the fixtures, web apps and Docker labs. Tags through RC3 predate the module migration. The pinned revision avoids stale branch lookups on Go proxies and predates the unreleased `0.1.0-rc.4` audit remediation changes on `fix/final-audit-remediation`. Once a stable release is available, use its tag instead.
+The executable is named `ww`. Use a checkout for the fixtures, web apps and Docker labs. Tags through RC3 predate the module migration. The pinned revision avoids stale branch lookups on Go proxies and predates the `0.1.0-rc.4` audit remediation changes merged into `main`. Once a stable release is available, use its tag instead.
 
 ### Run the regression suite
 

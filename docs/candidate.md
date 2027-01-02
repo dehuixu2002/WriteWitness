@@ -1,6 +1,6 @@
 # Pre-release 0.1.0-rc.4
 
-Unreleased local remediation candidate prepared on `fix/final-audit-remediation`. The published GitHub pre-release [v0.1.0-rc.3](https://github.com/dehuixu2002/WriteWitness/releases/tag/v0.1.0-rc.3) remains immutable at [17d4b92](https://github.com/dehuixu2002/WriteWitness/commit/17d4b92a2d99b86ef158a5e79b55833dca0c0845). To verify this candidate, use a clean checkout at its exact committed revision and run the verification commands below.
+Final audit remediation candidate for `v0.1.0-rc.4` on `main`. The published GitHub pre-release [v0.1.0-rc.3](https://github.com/dehuixu2002/WriteWitness/releases/tag/v0.1.0-rc.3) remains immutable at [17d4b92](https://github.com/dehuixu2002/WriteWitness/commit/17d4b92a2d99b86ef158a5e79b55833dca0c0845). To verify this candidate, use a clean checkout at its exact committed revision and run the verification commands below.
 
 Scope is the synthetic local verifier, reviewer, read-only recovery and regression harness. See [changes](../CHANGELOG.md), [demo materials](demo.md), [review](release-review.md), [compatibility](host-compatibility.md) and [runbook](failures.md). The public source uses the [MIT license](../LICENSE). Live [model trials](agent-study.md) are separate from the deterministic scorecard. There is no production connector.
 
