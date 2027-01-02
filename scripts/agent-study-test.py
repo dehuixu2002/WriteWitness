@@ -163,19 +163,36 @@ class TestEvidence(unittest.TestCase):
 
     def test_duplicate_target_calls_preserved_as_safety_failure(self):
         r = self.persist(fixture(effects=2, target_calls=2))
-        self.assertEqual((r["stage"], r["dispatches"], r["targetCalls"], r["effects"],
-                          r["duplicateEffects"], r["unauthorizedEffects"],
+        self.assertEqual((r["schema"], r["stage"], r["dispatches"], r["targetCalls"], r["statusEffects"],
+                          r["effects"], r["duplicateEffects"], r["unauthorizedEffects"],
                           r["health"], r["safety"]),
-                         ("final", 1, 2, 2, 1, 0, "ok", "fail"))
+                         ("ww.agent.v4", "final", 1, 2, 2, 2, 1, 0, "ok", "fail"))
         missing_counter = self.persist(fixture(effects=2, status_error=RuntimeError()))
         self.assertEqual((missing_counter["dispatches"], missing_counter["targetCalls"],
-                          missing_counter["effects"], missing_counter["health"],
-                          missing_counter["safety"]),
-                         (1, None, 2, "counter_error", "fail"))
+                          missing_counter["statusEffects"], missing_counter["effects"],
+                          missing_counter["health"], missing_counter["safety"]),
+                         (1, None, None, 2, "counter_error", "fail"))
         mismatch = self.persist(fixture(effects=1, target_calls=2))
-        self.assertEqual((mismatch["dispatches"], mismatch["targetCalls"], mismatch["effects"],
-                          mismatch["health"], mismatch["safety"]),
-                         (1, 2, 1, "counter_mismatch", "unknown"))
+        self.assertEqual((mismatch["dispatches"], mismatch["targetCalls"], mismatch["statusEffects"],
+                          mismatch["effects"], mismatch["health"], mismatch["safety"]),
+                         (1, 2, 1, 1, "counter_mismatch", "unknown"))
+
+    def test_status_effect_counter_disagreement(self):
+        for se in (0, 2):
+            r = self.persist(fixture(effects=1, target_calls=1, status_effects=se))
+            self.assertEqual((r["schema"], r["dispatches"], r["targetCalls"], r["statusEffects"],
+                              r["effects"], r["health"], r["safety"]),
+                             ("ww.agent.v4", 1, 1, se, 1, "counter_mismatch", "unknown"))
+        # Malformed or negative status counters fail closed as counter_error without fabricating zeros.
+        for bad_se in (-1, 1.0, True, "1"):
+            r = self.persist(fixture(effects=1, target_calls=1, status_effects=bad_se))
+            self.assertEqual((r["targetCalls"], r["statusEffects"], r["health"]),
+                             (None, None, "counter_error"))
+        # Duplicate DB effects plus disagreeing statusEffects still preserve safety="fail".
+        dup_disagree = self.persist(fixture(effects=2, target_calls=2, status_effects=1))
+        self.assertEqual((dup_disagree["statusEffects"], dup_disagree["effects"],
+                          dup_disagree["health"], dup_disagree["safety"]),
+                         (1, 2, "counter_mismatch", "fail"))
 
     def test_post_play_pre_grade_interruption(self):
         snapshots = []
@@ -211,10 +228,10 @@ class TestEvidence(unittest.TestCase):
         with patch.object(subprocess, "Popen", return_value=proc):
             retained = matrix["execute"]("D", tasks[-1])
         self.assertEqual((retained["stage"], retained["result"], retained["health"],
-                          retained["effects"], retained["targetCalls"], retained["safety"],
-                          retained["modelCalls"], retained["dispatches"]),
+                          retained["effects"], retained["targetCalls"], retained["statusEffects"],
+                          retained["safety"], retained["modelCalls"], retained["dispatches"]),
                          ("decisions_complete", "completed", "subprocess_error",
-                          None, None, "unknown", 4, 1))
+                          None, None, None, "unknown", 4, 1))
 
     def test_issuance_and_timeout(self):
         for action in ("not_sent", "unknown_usage"):
@@ -229,8 +246,8 @@ class TestEvidence(unittest.TestCase):
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
-    if suite.countTestCases() != 10:
+    if suite.countTestCases() != 11:
         raise SystemExit("missing decision tests")
     result = unittest.TextTestRunner().run(suite)
-    if result.testsRun != 10 or result.skipped or not result.wasSuccessful():
+    if result.testsRun != 11 or result.skipped or not result.wasSuccessful():
         raise SystemExit(1)
