@@ -182,6 +182,9 @@ class Replay(unittest.TestCase):
             ("15_after_final_before_exit", snaps[-1], "incomplete", "subprocess_error", "pass", 2, True),
         ]
         self.assertEqual(len(boundaries), 15)
+        # Scenarios (2,3), (7,8), (10,11), and (12,13) deliberately share persisted checkpoint payloads.
+        distinct_checkpoints = {json.dumps(cp, sort_keys=True) for _, cp, *_ in boundaries}
+        self.assertEqual(len(distinct_checkpoints), 11)
         for label, cp, outcome, health, safety, code, graded in boundaries:
             with self.subTest(label):
                 row = execute_with(["noisy diagnostic", "WW_TRIAL " + json.dumps(cp)], returncode=-9)
